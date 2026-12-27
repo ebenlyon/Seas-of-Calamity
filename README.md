@@ -38,7 +38,7 @@ After changing something, let the computer play a batch of games and report who 
 
 ```
 npm run simulate -- 20 4 storm
-npm run simulate -- 20 4 storm hitAndRun=3 glowAuthority=2
+npm run simulate -- 20 4 storm hitAndRun=2 dominionMin=4
 ```
 
 What the first batches showed is in [docs/balance.md](docs/balance.md).

@@ -30,24 +30,23 @@ export const RULES = {
   bloomSize: 5,
   glowGoal: 4,
   glowGoalOracle: 3,
-  glowAuthority: 3,
-  hitAndRun: 1,
+  glowAuthority: 2,
+  hitAndRun: 3,
   redWater: 2,
   clock: { start: 90, step2: 75, step4: 60, heldBreath: 30 },
   caches: { riches: 4, card: 3, omen: 3 },
 };
 
 /**
- * Rule sets to choose from when starting a game. "designed" is the design doc
- * word for word. "tuned" changes only the numbers listed here.
+ * Rule sets to choose from when starting a game. "tuned" is the default and
+ * matches RULES above; "designed" has the first draft's scoring numbers.
  */
-export type RuleSet = 'designed' | 'tuned';
-const AS_DESIGNED = { hitAndRun: RULES.hitAndRun, glowAuthority: RULES.glowAuthority };
-export const RULE_SETS: Record<RuleSet, Partial<typeof RULES>> = {
-  designed: AS_DESIGNED,
-  tuned: { hitAndRun: 3, glowAuthority: 2 },
+export type RuleSet = 'tuned' | 'designed';
+export const RULE_SETS: Record<RuleSet, Pick<typeof RULES, 'hitAndRun' | 'glowAuthority'>> = {
+  tuned: { hitAndRun: RULES.hitAndRun, glowAuthority: RULES.glowAuthority },
+  designed: { hitAndRun: 1, glowAuthority: 3 },
 };
-export const useRules = (set: RuleSet) => { Object.assign(RULES, AS_DESIGNED, RULE_SETS[set]); };
+export const useRules = (set: RuleSet) => { Object.assign(RULES, RULE_SETS[set]); };
 
 /** Open design choices, kept as switches so they are easy to flip. */
 export const OPTIONS = {

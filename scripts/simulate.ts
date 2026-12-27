@@ -1,6 +1,6 @@
 // Plays computer-only games and prints balance numbers.
 // Usage: npx tsx scripts/simulate.ts [games] [players 2-4] [level] [RULE=value ...]
-// Example: npx tsx scripts/simulate.ts 20 4 storm glowAuthority=2 hitAndRun=2
+// Example: npx tsx scripts/simulate.ts 20 4 storm hitAndRun=2 dominionMin=4
 import { Bot, type Level } from '../src/ai/ai';
 import { FACTION_IDS, FACTIONS, RULES } from '../src/engine/data';
 import { Game } from '../src/engine/game';

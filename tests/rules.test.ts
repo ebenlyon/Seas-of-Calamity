@@ -23,7 +23,7 @@ async function board(factions: FactionId[] = FACTION_IDS): Promise<{ s: State; g
 }
 const answer = (g: Game, f: Script) => { g.agents = g.agents.map(() => ({ human: false, decide: f })); };
 
-beforeEach(() => useRules('designed'));
+beforeEach(() => useRules('tuned'));
 
 describe('the map and the data', () => {
   it('has 74 hexes in the designed tiers, with four ruins in the Sunlight Zone', async () => {
@@ -244,11 +244,13 @@ describe('ruins, relics and rule sets', () => {
     expect(s.relicDeck).toHaveLength(20);
     expect(new Set(s.relicDeck).size).toBe(10);
   });
-  it('changes only the listed numbers in the balance test rules', () => {
-    const before = JSON.stringify(RULES);
+  it('starts with the balanced numbers and changes only those for the first draft', () => {
     useRules('tuned');
+    const before = JSON.stringify(RULES);
     expect([RULES.hitAndRun, RULES.glowAuthority]).toEqual([3, 2]);
     useRules('designed');
+    expect([RULES.hitAndRun, RULES.glowAuthority]).toEqual([1, 3]);
+    useRules('tuned');
     expect(JSON.stringify(RULES)).toBe(before);
   });
 });

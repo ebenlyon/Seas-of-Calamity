@@ -15,8 +15,8 @@ import { modal } from './modal';
 import * as sound from './sound';
 
 type Sitter = 'person' | 'computer' | 'out';
-interface Setup { seats: Record<FactionId, Sitter>; names: Partial<Record<FactionId, string>>; level: Level; clock: boolean; rules: RuleSet }
-interface Save extends Omit<Setup, 'seats' | 'names'> { v: 1; seats: (Seat & { person: boolean })[]; seed: number; answers: any[]; breath: number[]; round: number }
+interface Setup { seats: Record<FactionId, Sitter>; names: Partial<Record<FactionId, string>>; level: Level; clock: boolean; rules: RuleSet; ownRules?: boolean }
+interface Save extends Omit<Setup, 'seats' | 'names' | 'ownRules'> { v: 1; seats: (Seat & { person: boolean })[]; seed: number; answers: any[]; breath: number[]; round: number }
 
 const LEVELS: [Level, string, string][] = [['calm', 'Calm', 'Makes mistakes'], ['rough', 'Rough', 'A fair rival'], ['storm', 'Storm', 'Plays to win']];
 
@@ -32,9 +32,11 @@ export class App {
   private soundBtn!: HTMLButtonElement;
   /** Points a person can step back to: how many answers existed, and the dice state then. */
   private trail: { n: number; rng: number }[] = [];
-  private setup: Setup = store.get<Setup>('setup', { seats: { tidepool: 'person', reef: 'computer', current: 'computer', lantern: 'computer' }, names: {}, level: 'rough', clock: true, rules: 'designed' });
+  private setup: Setup = store.get<Setup>('setup', { seats: { tidepool: 'person', reef: 'computer', current: 'computer', lantern: 'computer' }, names: {}, level: 'rough', clock: true, rules: 'tuned' });
 
   constructor(private root: HTMLElement) {
+    // Setups saved before the balanced numbers became the default move over to them.
+    if (!this.setup.ownRules) this.setup.rules = 'tuned';
     root.append(this.stage);
     this.board = new BoardView(this.stage);
     const b = (ico: string, name: string, onclick: () => void) => h('button.tool', { title: name, 'aria-label': name, onclick: () => { sound.play.tap(); onclick(); } }, icon(ico));
@@ -60,6 +62,7 @@ export class App {
 
   private async title() {
     this.stop();
+    useRules(this.setup.rules); // so the rules pages and gallery show the right numbers
     this.root.classList.remove('playing');
     this.insets();
     const demo = new Game(FACTION_IDS.map(f => ({ faction: f, name: '' })), FACTION_IDS.map(() => new Bot('calm')), 5);
@@ -114,7 +117,7 @@ export class App {
         h('div.choices', null,
           choose('Computer players', LEVELS, st.level, v => { st.level = v; }),
           choose('Planning clock', [[true, 'On', `${RULES.clock.start} seconds, shorter later`], [false, 'Off', 'Take your time']], st.clock, v => { st.clock = v; }),
-          choose<RuleSet>('Scoring numbers', [['designed', 'As designed', 'Straight from the design doc'], ['tuned', 'Balance test', 'Hit and Run gives 3, Vigil gives 2']], st.rules, v => { st.rules = v; })),
+          choose<RuleSet>('Scoring numbers', [['tuned', 'Balanced', 'Hit and Run gives 3, Vigil gives 2'], ['designed', 'First draft', 'Hit and Run gives 1, Vigil gives 3']], st.rules, v => { st.rules = v; st.ownRules = true; })),
         h('p.dim', null, playing < 2 ? 'Choose at least two powers.' : people === 0 ? 'Only computers: sit back and watch.' : people === 1 ? `You against ${playing - 1} computer player${playing > 2 ? 's' : ''}.` : `${people} people share this screen. It hides while you pass it on.`));
       (m.box.querySelector('footer .big') as HTMLButtonElement).disabled = playing < 2;
     };
