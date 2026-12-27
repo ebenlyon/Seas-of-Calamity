@@ -120,7 +120,7 @@ export class Bot implements Agent {
         const d = R.dist(s, u.hex, h.id) + worth + Math.abs(u.depth - h.tier) * 0.3;
         if (d < best) best = d;
       }
-      v -= best * 0.03 * (1 + UNITS[u.def].step * 0.5);
+      v -= best * 0.035 * (1 + UNITS[u.def].step * 0.8);
     }
 
     switch (pl.faction) {

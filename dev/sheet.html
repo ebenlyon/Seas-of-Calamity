@@ -1,0 +1,12 @@
+<!DOCTYPE html><title>Sheet</title><body style="margin:0;background:#123;color:#fff;font:13px sans-serif"><div id="g" style="display:grid;grid-template-columns:repeat(6,1fr)"></div>
+<script type="module">
+import { snap } from '/src/view/portrait.ts';
+const set = new URLSearchParams(location.search).get('set') || 'creatures';
+let items = {};
+if (set === 'creatures') { const m = await import('/src/view/creatures.ts'); for (const [k, v] of Object.entries(m.CREATURES)) items[k] = v.make; }
+else { const m = await import('/src/view/props.ts'); for (const n of set.split(',')) Object.assign(items, Object.fromEntries(Object.entries(m[n]).map(([k, v]) => [n + ' ' + k, v]))); }
+const only = new URLSearchParams(location.search).get('only')?.split(',');
+for (const [k, f] of Object.entries(items)) { if (only && !only.includes(k)) continue;
+  const d = document.createElement('div'); d.append(snap(f(), { w: 300, h: 220, bg: ['#2f7f9f', '#0b2238'] })); d.append(k); g.append(d); }
+document.title = 'ready';
+</script>

@@ -37,6 +37,18 @@ export const RULES = {
   caches: { riches: 4, card: 3, omen: 3 },
 };
 
+/**
+ * Rule sets to choose from when starting a game. "designed" is the design doc
+ * word for word. "tuned" changes only the numbers listed here.
+ */
+export type RuleSet = 'designed' | 'tuned';
+const AS_DESIGNED = { hitAndRun: RULES.hitAndRun, glowAuthority: RULES.glowAuthority };
+export const RULE_SETS: Record<RuleSet, Partial<typeof RULES>> = {
+  designed: AS_DESIGNED,
+  tuned: { hitAndRun: 3, glowAuthority: 2 },
+};
+export const useRules = (set: RuleSet) => { Object.assign(RULES, AS_DESIGNED, RULE_SETS[set]); };
+
 /** Open design choices, kept as switches so they are easy to flip. */
 export const OPTIONS = {
   /** If true, Living Coral lifts a Sunlight tile's rules to Reef level. */
@@ -156,7 +168,8 @@ export interface FactionDef {
   color: string;
   accent: string;
   lore: string;
-  abilities: { name: string; text: string }[];
+  /** Ability texts read their numbers from RULES, so they always match play. */
+  abilities: () => { name: string; text: string }[];
 }
 
 export const FACTIONS: Record<FactionId, FactionDef> = {
@@ -165,7 +178,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     style: 'Huge schools of minnows that attack and defend by numbers', scoring: 'Spreading across the upper three tiers',
     building: 'Spawning Pool', color: '#f2b632', accent: '#ffe08a',
     lore: 'Mother Ooloth wants every drop of the sea to hold something of hers.',
-    abilities: [
+    abilities: () => [
       { name: 'Spawning Pool', text: 'Each pool adds 1 free Brood in End if fewer than 3 are there.' },
       { name: 'Schooling', text: 'Schooling units: 3 or more in one space get +1 Attack and +1 Defense in total. A full group of 6 gets +2 and +2 instead.' },
       { name: 'Many Waters', text: 'In End, gain 1 Authority if you hold tiles in 3 or more tiers, or 2 if you also hold 6 or more tiles in all.' },
@@ -177,7 +190,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     style: 'Growing coral and anemones', scoring: 'One large connected reef',
     building: 'Reef Altar', color: '#ff6f61', accent: '#ffb3a1',
     lore: 'Vhal-Keth is one mind spread through living coral, and it wants the whole ocean to be reef.',
-    abilities: [
+    abilities: () => [
       { name: 'Living Coral', text: 'In Develop, pay 1 coral each to grow coral on Shallows, Reef or Sunlight tiles you hold or that are next to one you hold. Not on ruins or tiles with enemy pieces. It loots like a reef tile and opens the Reef Market for whoever holds it.' },
       { name: 'Anemones', text: 'In Develop, pay 1 coral and 1 seaweed to place one on Living Coral. Your units there get +1 Defense in total, and the first enemy unit to move onto the tile each round loses 1 HP.' },
       { name: 'First Growth', text: 'The first time you grow Living Coral in each of the three tiers, gain 1 Authority.' },
@@ -189,10 +202,10 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     style: 'Hit and run', scoring: 'Winning battles and getting away',
     building: 'Blood Shrine', color: '#e0364f', accent: '#ff9aa6',
     lore: 'Duke Orrac has no body, only an appetite that swims from host to host.',
-    abilities: [
+    abilities: () => [
       { name: 'Riders', text: 'Your free Current slide can go up to 2 hexes instead of 1, right before or right after one of your orders.' },
-      { name: 'Hit and Run', text: 'In End, gain 1 Authority if you won a battle you started this round and none of your units share a space with an enemy.' },
-      { name: 'Red Water', text: 'The first time you win a battle you started at each depth, gain 2 Authority.' },
+      { name: 'Hit and Run', text: `In End, gain ${RULES.hitAndRun} Authority if you won a battle you started this round and none of your units share a space with an enemy.` },
+      { name: 'Red Water', text: `The first time you win a battle you started at each depth, gain ${RULES.redWater} Authority.` },
     ],
   },
   lantern: {
@@ -200,9 +213,9 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     style: 'Dragging enemies down', scoring: 'Lures and sacrifices',
     building: 'Lantern Buoy', color: '#8f6bff', accent: '#8ffcff',
     lore: 'Ishuun is a light at the bottom of the sea, and everything that follows it drowns happy.',
-    abilities: [
+    abilities: () => [
       { name: 'Lure', text: 'Once per round, pull 1 enemy Starter, Reef or Sunlight unit within 2 hexes of your units 1 level deeper, into a neighboring hex if it is already on the floor. If it ends up Out of Depth or in a space with your units, gain 1 Authority. Groups of 3 or more can\'t be lured.' },
-      { name: 'Vigil', text: 'Once per round, let one of your Acolytes sink. Gain 2 Glow if it was above the Twilight Zone or the Abyss, or 1 anywhere else. At 4 Glow, spend it all for 3 Authority.' },
+      { name: 'Vigil', text: `Once per round, let one of your Acolytes sink. Gain 2 Glow if it was above the Twilight Zone or the Abyss, or 1 anywhere else. At ${RULES.glowGoal} Glow, spend it all for ${RULES.glowAuthority} Authority.` },
     ],
   },
 };
