@@ -31,18 +31,18 @@ function Until($what, [scriptblock]$test, $seconds = 60) {
   throw "Timed out waiting for: $what"
 }
 # Finds something on screen by the start of its text, inside one program's windows.
-function Find($process, $text) {
+function Find($process, $text, [switch]$button) {
   foreach ($p in @(Get-Process $process -ErrorAction SilentlyContinue)) {
     $mine = New-Object System.Windows.Automation.PropertyCondition $A::ProcessIdProperty, $p.Id
     foreach ($w in $A::RootElement.FindAll('Children', $mine)) {
       foreach ($e in $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) {
-        if ($e.Current.Name -like "$text*") { return $e }
+        if ($e.Current.Name -like "$text*" -and (-not $button -or $e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button)) { return $e }
       }
     }
   }
 }
 function Press($process, $text, $seconds = 60) {
-  $e = Until "`"$text`" can be pressed" { $x = Find $process $text; if ($x -and $x.Current.IsEnabled) { $x } } $seconds
+  $e = Until "$text can be pressed" { $x = Find $process $text -button; if ($x -and $x.Current.IsEnabled) { $x } } $seconds
   $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 $launcher = 'SeasOfCalamityLauncher'; $game = 'The Seas of Calamity'
@@ -57,7 +57,7 @@ try {
 
   Write-Host "--- Install version $($latest.version)"
   OpenLauncher
-  Until 'the launcher offers to install' { Find $launcher 'Install' } | Out-Null
+  Until 'the launcher offers to install' { Find $launcher 'Install' -button } | Out-Null
   Until 'it says the version is ready' { Find $launcher "Version $($latest.version) is ready" } | Out-Null
   Shot '1-launcher'
   Press $launcher 'Patch Notes'
