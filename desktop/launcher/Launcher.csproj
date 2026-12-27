@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Raise this whenever the launcher itself changes. Players' launchers then replace themselves. -->
+    <Version>1.0.0</Version>
+    <AssemblyName>SeasOfCalamityLauncher</AssemblyName>
+    <RootNamespace>SeasOfCalamity.Launcher</RootNamespace>
+    <AssemblyTitle>The Seas of Calamity Launcher</AssemblyTitle>
+    <Product>The Seas of Calamity</Product>
+    <OutputType>WinExe</OutputType>
+    <!-- .NET Framework 4.8 is part of Windows 10 and 11, so players install nothing. -->
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ApplicationIcon>../icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <DebugType>none</DebugType>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Web.Extensions" />
+    <EmbeddedResource Include="banner.jpg" LogicalName="banner.jpg" />
+    <EmbeddedResource Include="../fonts/*.ttf" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
