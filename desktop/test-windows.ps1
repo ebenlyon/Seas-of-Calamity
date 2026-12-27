@@ -88,6 +88,9 @@ try {
   Until 'a game starts' { Find $game 'Swarming Tidepool' } | Out-Null
   Start-Sleep 15
   Shot '4-game'
+  # The game saves after each choice. Closing right after one checks that the save reaches the disk.
+  Press $game 'Finish developing'
+  Start-Sleep 2
   CloseGame
 
   Write-Host '--- Patch the game and the launcher'
