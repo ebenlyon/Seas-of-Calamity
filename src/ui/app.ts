@@ -1,7 +1,9 @@
 import { Bot, type Level } from '../ai/ai';
-import { CARDS, FACTIONS, FACTION_IDS, RELICS, RULES, UNITS, useRules, type RuleSet } from '../engine/data';
+import { CARDS, COMMANDS, FACTIONS, FACTION_IDS, RELICS, UNITS, useRules, type RuleSet } from '../engine/data';
 import { Game, GameStopped, type Seat } from '../engine/game';
+import * as R from '../engine/rules';
 import type { FactionId, GameEvent, Request, State } from '../engine/types';
+import { TIER_NAMES } from '../engine/map';
 import { BoardView } from '../view/board';
 import { art } from './art';
 import { cardView, relicView, tint, unitView } from './cards';
@@ -9,15 +11,15 @@ import { openCodex, openPlayer } from './codex';
 import { desktop } from './desktop';
 import { fill, h, store } from './dom';
 import { openHelp } from './help';
-import { Hud, PACE, type Pace } from './hud';
+import { Hud, PACE, placeName, type Pace } from './hud';
 import { Human, type Table } from './human';
 import { icon, price } from './icons';
 import { modal } from './modal';
 import * as sound from './sound';
 
 type Sitter = 'person' | 'computer' | 'out';
-interface Setup { seats: Record<FactionId, Sitter>; names: Partial<Record<FactionId, string>>; level: Level; clock: boolean; rules: RuleSet; ownRules?: boolean }
-interface Save extends Omit<Setup, 'seats' | 'names' | 'ownRules'> { v: 1; seats: (Seat & { person: boolean })[]; seed: number; answers: any[]; breath: number[]; round: number; engine?: string }
+interface Setup { seats: Record<FactionId, Sitter>; names: Partial<Record<FactionId, string>>; level: Level; rules: RuleSet; ownRules?: boolean }
+interface Save extends Omit<Setup, 'seats' | 'names' | 'ownRules'> { v: 2; seats: (Seat & { person: boolean })[]; seed: number; answers: any[]; round: number; engine?: string }
 
 const LEVELS: [Level, string, string][] = [['calm', 'Calm', 'Makes mistakes'], ['rough', 'Rough', 'A fair rival'], ['storm', 'Storm', 'Plays to win']];
 
@@ -33,7 +35,7 @@ export class App {
   private soundBtn!: HTMLButtonElement;
   /** Points a person can step back to: how many answers existed, and the dice state then. */
   private trail: { n: number; rng: number }[] = [];
-  private setup: Setup = store.get<Setup>('setup', { seats: { tidepool: 'person', reef: 'computer', current: 'computer', lantern: 'computer' }, names: {}, level: 'rough', clock: true, rules: 'tuned' });
+  private setup: Setup = store.get<Setup>('setup', { seats: { tidepool: 'person', reef: 'computer', current: 'computer', lantern: 'computer' }, names: {}, level: 'rough', rules: 'tuned' });
 
   constructor(private root: HTMLElement) {
     // Setups saved before the balanced numbers became the default move over to them.
@@ -45,18 +47,20 @@ export class App {
     this.soundBtn = b(sound.muted ? 'mute' : 'sound', 'Sound', () => { sound.setMuted(!sound.muted); fill(this.soundBtn, icon(sound.muted ? 'mute' : 'sound')); });
     this.hud = new Hud(root, this.board, [this.undoBtn, b('log', 'What happened', () => this.openLog()), b('book', 'How to play', openHelp), b('card', 'Creatures and cards', () => openCodex()), this.soundBtn, b('menu', 'Menu', () => this.menu())]);
     this.hud.onPlayer = p => { if (this.game) { sound.play.tap(); openPlayer(this.game.s, p, this.hud.viewer); } };
-    this.table = { hud: this.hud, clock: true, shared: false, breath: new Set(), curtain: (p, why) => this.curtain(p, why), onChoice: (r, a) => this.chose(r, a) };
+    this.table = { hud: this.hud, shared: false, curtain: (p, why) => this.curtain(p, why), onChoice: (r, a) => this.chose(r, a) };
     root.append(this.front);
     addEventListener('resize', () => this.insets());
     addEventListener('pointerdown', () => sound.wake(), { once: true });
     this.title();
   }
 
+  /** Watching a battle from nearby, with a taller panel on small screens. */
+  private close = false;
   private insets() {
     const w = innerWidth, t = innerHeight;
     if (!this.root.classList.contains('playing')) this.board.setInsets({ left: 0, right: w > 900 ? w * 0.36 : 0, top: 0, bottom: w > 900 ? 0 : t * 0.5 });
     else if (w > 900) this.board.setInsets({ left: 226, right: 380, top: 44, bottom: 24 });
-    else this.board.setInsets({ left: 0, right: 0, top: 96, bottom: t * 0.44 });
+    else this.board.setInsets({ left: 0, right: 0, top: 120, bottom: t * (this.close ? 0.62 : 0.44) });
   }
 
   // ---------------------------------------------------------------- title
@@ -72,7 +76,7 @@ export class App {
     if (this.game) return;
     // A few giants for the title view.
     const s = demo.s, deep = s.hexes.filter(x => x.tier === 5), mid = s.hexes.filter(x => x.tier === 3 && !x.ruin);
-    const put = (def: string, owner: number, x: { id: number }, depth: number) => s.units.push({ id: s.nextUnit++, owner, def, hex: x.id, depth, hp: UNITS[def].hp, stuck: 0, bell: 0, statue: 0, bait: 0 });
+    const put = (def: string, owner: number, x: { id: number }, depth: number) => s.units.push({ id: s.nextUnit++, owner, def, hex: x.id, depth, hp: UNITS[def].hp, stuck: 0, bell: 0, statue: 0, wake: 0, came: 0 });
     put('kraken', 2, deep[0], 3); put('gulper', 3, deep[3], 5); put('bonewhale', 1, mid[2], 2); put('greatshoal', 0, mid[7], 3); put('manta', 1, mid[9], 2); put('angler', 3, deep[2], 4);
     this.board.sync(s, true);
     this.board.mark([]);
@@ -81,16 +85,20 @@ export class App {
     this.board.controls.autoRotate = true;
     this.board.controls.autoRotateSpeed = 0.5;
     const saved = store.get<Save | null>('game', null);
+    // Games from before the round map and lane battles can't be continued.
+    const old = saved && saved.v !== 2;
+    if (old) store.drop('game');
     fill(this.front, h('div.title', null,
       h('h1', null, h('small', null, 'The Seas of'), 'Calamity'),
-      h('p', null, 'Four drowned powers. Five depths of sea. Three secret orders at a time.'),
+      h('p', null, 'Four drowned powers. Five depths of sea. One ocean to rule.'),
       h('nav', null,
-        saved?.v === 1 ? h('button.big', { onclick: () => this.play(saved) }, h('span', null, 'Continue'), h('small', null, `${saved.seats.map(x => FACTIONS[x.faction].name).length} players, round ${saved.round}`)) : null,
-        h('button', { class: saved?.v === 1 ? '' : 'big', onclick: () => { sound.play.tap(); this.newGame(); } }, 'New game'),
+        saved?.v === 2 ? h('button.big', { onclick: () => this.play(saved) }, h('span', null, 'Continue'), h('small', null, `${saved.seats.map(x => FACTIONS[x.faction].name).length} players, round ${saved.round}`)) : null,
+        h('button', { class: saved?.v === 2 ? '' : 'big', onclick: () => { sound.play.tap(); this.newGame(); } }, 'New game'),
         h('button', { onclick: () => { sound.play.tap(); openHelp(); } }, 'How to play'),
         h('button', { onclick: () => { sound.play.tap(); openCodex(); } }, 'Creatures and cards'),
         desktop && h('button', { onclick: desktop.quit }, 'Quit')),
-      saved?.v === 1 && saved.engine !== __ENGINE__ ? h('p.dim', null, 'Your saved game is from before a rules update, so it may not continue the way you left it.') : null,
+      old ? h('p.dim', null, 'Your last game was on the old map and rules, so it can no longer be continued.') : null,
+      saved?.v === 2 && saved.engine !== __ENGINE__ ? h('p.dim', null, 'Your saved game is from before a rules update, so it may not continue the way you left it.') : null,
       h('p.dim.version', null, `Version ${__VERSION__}`)));
     document.title = 'The Seas of Calamity';
   }
@@ -103,7 +111,7 @@ export class App {
       store.set('setup', st);
       m.close();
       this.play({
-        v: 1, level: st.level, clock: st.clock, rules: st.rules, seed: (Math.random() * 2 ** 31) | 0, answers: [], breath: [], round: 1,
+        v: 2, level: st.level, rules: st.rules, seed: (Math.random() * 2 ** 31) | 0, answers: [], round: 1,
         seats: f.map(x => ({ faction: x, name: (st.seats[x] === 'person' && st.names[x]?.trim()) || FACTIONS[x].name, person: st.seats[x] === 'person' })),
       });
     };
@@ -120,7 +128,6 @@ export class App {
         })),
         h('div.choices', null,
           choose('Computer players', LEVELS, st.level, v => { st.level = v; }),
-          choose('Planning clock', [[true, 'On', `${RULES.clock.start} seconds, shorter later`], [false, 'Off', 'Take your time']], st.clock, v => { st.clock = v; }),
           choose<RuleSet>('Scoring numbers', [['tuned', 'Balanced', 'Hit and Run gives 3, Vigil gives 2'], ['designed', 'First draft', 'Hit and Run gives 1, Vigil gives 3']], st.rules, v => { st.rules = v; st.ownRules = true; })),
         h('p.dim', null, playing < 2 ? 'Choose at least two powers.' : people === 0 ? 'Only computers: sit back and watch.' : people === 1 ? `You against ${playing - 1} computer player${playing > 2 ? 's' : ''}.` : `${people} people share this screen. It hides while you pass it on.`));
       (m.box.querySelector('footer .big') as HTMLButtonElement).disabled = playing < 2;
@@ -134,6 +141,7 @@ export class App {
     if (this.game) this.game.stopped = true;
     this.game = null;
     this.trail = [];
+    this.close = false;
     document.querySelectorAll('.cover.soft, .curtain').forEach(x => x.remove());
   }
 
@@ -148,7 +156,7 @@ export class App {
     this.insets();
     this.board.controls.autoRotate = false;
     const people = save.seats.filter(x => x.person).length;
-    Object.assign(this.table, { clock: save.clock, shared: people > 1, breath: new Set(save.breath) });
+    Object.assign(this.table, { shared: people > 1 });
     const me = save.seats.findIndex(x => x.person);
     this.hud.viewer = people === 1 ? me : null;
     const rnd = Math.random;
@@ -156,10 +164,18 @@ export class App {
     this.game = g;
     if (!quick) this.board.view('home');
     let shown = false;
-    const open = () => { shown = true; this.board.sync(g.s, !quick || !this.board); this.hud.start(g.s); };
+    const open = () => {
+      shown = true;
+      this.board.mine = people === 1 ? me : null;
+      this.board.sync(g.s, true);
+      this.hud.start(g.s);
+      // Start close to your own corner. The Table view button shows the whole sea.
+      const own = quick || people !== 1 ? undefined : g.s.units.find(u => u.owner === me) ?? g.s.hexes.find(x => x.start === g.s.players[me].corner);
+      if (own) this.board.focus('hex' in own ? own.hex : own.id, 30);
+    };
     g.onAnswer = () => {
       if (this.game !== g) return;
-      save.answers = g.answers; save.breath = [...this.table.breath]; save.round = g.s.round; save.engine = __ENGINE__;
+      save.answers = g.answers; save.round = g.s.round; save.engine = __ENGINE__;
       store.set('game', save);
       this.undoState();
     };
@@ -188,7 +204,7 @@ export class App {
     const g = this.game;
     if (!g) return;
     // Never offer to undo something that showed hidden information.
-    const peeked = (req.kind === 'pick' && ['seen', 'relic', 'peek'].includes(req.tag)) || (req.kind === 'develop' && answer?.a === 'refresh') || (this.table.shared && req.kind === 'plan');
+    const peeked = (req.kind === 'pick' && req.tag === 'relic') || (req.kind === 'develop' && answer?.a === 'refresh') || req.kind === 'pledge';
     if (peeked) this.trail = []; else this.trail.push({ n: g.answers.length, rng: g.s.rng });
   }
   private canUndo() { const top = this.trail.at(-1); return !!top && !!this.game && !this.game.replaying && top.rng === this.game.s.rng && this.game.s.phase !== 'over'; }
@@ -209,22 +225,46 @@ export class App {
       case 'phase': {
         b.sync(s);
         hud.active(null);
-        const text = { setup: '', tide: 'The tide brings loot', develop: 'Everyone develops', plan: 'Orders are chosen in secret', resolve: 'Orders are revealed', end: 'The round ends', over: '' }[e.phase];
+        const text = { setup: '', tide: 'The tide brings loot', develop: 'Everyone develops', maneuver: 'Commands, one at a time', standoff: 'Shared spaces are settled', end: 'The round ends', over: '' }[e.phase];
         if (e.phase === 'tide') sound.play.gong();
         hud.idle(e.phase === 'tide' ? `Round ${s.round}` : text, e.phase === 'tide' ? text : '');
         await hud.rest(e.phase === 'tide' ? 700 : 250);
         break;
       }
-      case 'reveal': sound.play.swim(); hud.idle(`Order ${e.slot + 1} of 3`, s.players.map(p => `${name(p.i)}: ${p.orders[e.slot]?.kind ?? 'none'}`).join('. ') + '.'); await hud.rest(900); break;
       case 'turn':
         hud.active(e.p);
-        if (!person(e.p)) { hud.idle(name(e.p), e.order ? `Order ${e.slot + 1}: ${e.order[0].toUpperCase()}${e.order.slice(1)}` : 'No order in this slot'); await hud.rest(e.order ? 450 : 200); }
+        hud.hurry = !person(e.p) && R.quiet(s);
+        if (!person(e.p)) hud.idle(name(e.p), s.players[e.p].commands ? 'Choosing a Command' : 'Finishing the round');
         break;
+      case 'command':
+        b.sync(s);
+        if (e.what === 'brace' && e.at) hud.float(e.at, icon('brace'));
+        if (!person(e.p)) { hud.idle(name(e.p), e.what === 'buy' ? 'Pays 1 gold for 1 more Command' : e.what === 'pass' ? `Passes${s.players[e.p].commands ? ` and keeps ${s.players[e.p].commands}` : ''}` : COMMANDS[e.what].name); await hud.rest(e.what === 'move' ? 150 : 420); }
+        break;
+      case 'standoff': {
+        hud.hurry = false;
+        const who = [...new Set(R.unitsAt(s, e.at).map(u => u.owner))];
+        if (!b.sees(e.at.hex)) b.focus(e.at.hex);
+        b.mark([{ ...e.at, color: '#ff7a86', strong: true }]);
+        hud.idle('Standoff', `${who.map(name).join(' and ')} share a space in the ${TIER_NAMES[s.hexes[e.at.hex].tier]}.`);
+        await hud.rest(650);
+        b.mark([]);
+        break;
+      }
       case 'spawn': b.sync(s); b.react(e); sound.play.bubble(); await hud.rest(170); break;
       case 'move': b.sync(s); sound.play.swim(); await hud.rest(620); break;
       case 'damage': b.sync(s); b.react(e); hud.float(e.at, '-1', 'bad'); sound.play.hit(); await hud.rest(260); break;
-      case 'remove': b.react(e); b.sync(s); await hud.rest(420); break;
-      case 'battle': b.sync(s); b.react(e); await hud.battle(s, e.report, person(e.report.att.p) || person(e.report.def.p)); break;
+      case 'remove': if (s.battle) this.toll.push([e.owner, e.def]); b.react(e); b.sync(s); await hud.rest(420); break;
+      case 'battle': await this.fight(e, s); break;
+      case 'strike': {
+        const w = s.battle!, hits = new Map<string, number>(), at = (side: number, lane: number) => `${side}:${lane}`;
+        for (const x of e.hits) hits.set(at(1 - x.from, x.to), (hits.get(at(1 - x.from, x.to)) ?? 0) + x.n);
+        b.react(e);
+        sound.play.hit();
+        hud.watch(s, w, this.bottom(s), ['', 'Slow fighters strike', 'Speed 2 strikes', 'Fast fighters strike first'][e.speed], hits);
+        await hud.rest(950);
+        break;
+      }
       case 'score': hud.pop(e.p, `${e.n > 0 ? '+' : ''}${e.n} ${e.why}`); sound.play.score(); await hud.rest(520); break;
       case 'gain': {
         const what = h('span', null, price(e.res));
@@ -236,13 +276,52 @@ export class App {
       case 'piece': b.sync(s); b.react(e); sound.play.bubble(); await hud.rest(380); break;
       case 'relic': if (e.used || hud.viewer === e.p) { sound.play.score(); await hud.present(relicView(e.relic), `${name(e.p)} ${e.used ? 'uses' : 'finds'} ${RELICS[e.relic].name}`); } break;
       case 'card': {
-        const bought = s.phase !== 'resolve', c = CARDS[e.card];
+        const bought = s.phase !== 'maneuver' && s.phase !== 'standoff', c = CARDS[e.card];
         if (bought && (person(e.p) || c.type === 'tactic')) break;
         await hud.present(cardView(e.card, { free: true }), `${name(e.p)} ${bought ? 'buys' : 'plays'} ${c.name}`);
         break;
       }
       case 'unlock': sound.play.score(); await hud.present(unitView(e.def), `${name(e.p)} unlocks ${UNITS[e.def].name}`); break;
       case 'over': break;
+    }
+  }
+
+  /** Units lost in the battle going on. */
+  private toll: [number, string][] = [];
+
+  /** Which side of the battle to show at the bottom. */
+  private bottom(s: State): 0 | 1 {
+    const b = s.battle!, mine = (p: number) => p === this.hud.viewer;
+    return mine(b.sides[1].p) || (!mine(b.sides[0].p) && !this.save!.seats[b.sides[0].p].person && !!this.save!.seats[b.sides[1].p].person) ? 1 : 0;
+  }
+
+  private async fight(e: Extract<GameEvent, { t: 'battle' }>, s: State) {
+    const hud = this.hud, w = s.battle!, name = (i: number) => FACTIONS[s.players[w.sides[i].p].faction].name;
+    const last = s.log.at(-1)?.text ?? '', person = (i: number) => !!this.save?.seats[w.sides[i].p].person, own = person(0) || person(1);
+    this.board.sync(s);
+    this.board.react(e);
+    const show = (note: string) => hud.watch(s, w, this.bottom(s), note);
+    switch (e.what) {
+      case 'start': this.toll = []; if (own) { this.close = true; this.insets(); this.board.lean(w.at, 8); } show('Both sides call for help and pledge resources.'); sound.play.gong(); await hud.rest(own ? 700 : 450); break;
+      case 'reinforce': show(`${name(e.side!)} brings reinforcements.`); await hud.rest(600); break;
+      case 'pledge': show(w.sides.map((x, i) => `${name(i)} pledged ${R.total(x.pledge) || 'nothing'}.`).join(' ')); sound.play.gain(); await hud.rest(own ? 1100 : 500); break;
+      case 'clash': show('Lanes fill, starting with the defender.'); await hud.rest(own ? 350 : 150); break;
+      case 'place': show(`${name(e.side!)} fills a lane.`); sound.play.swim(); await hud.rest(own && person(e.side!) ? 120 : 330); break;
+      case 'spend': case 'swap': show(e.side !== null && last.startsWith(name(e.side)) ? last : `${name(e.side ?? 0)} makes a play.`); sound.play.tap(); await hud.rest(own && person(e.side ?? 0) ? 200 : 480); break;
+      case 'end': {
+        const i = w.winner, text = i === null ? 'Nobody is left standing.' : `${name(i)} wins the battle.`;
+        const fell = (k: number) => {
+          const n = new Map<string, number>();
+          for (const [p, d] of this.toll) if (p === w.sides[k].p) n.set(d, (n.get(d) ?? 0) + 1);
+          return `${name(k)} dealt ${w.sides[k].dealt} damage and lost ${[...n].map(([d, c]) => (c > 1 ? `${c} ${UNITS[d].name}` : UNITS[d].name)).join(', ') || 'nobody'}.`;
+        };
+        hud.idle(text, `${fell(0)} ${fell(1)}`);
+        sound.play.score();
+        if (own) await hud.hold(); else await hud.rest(1000);
+        if (this.close) { this.close = false; this.insets(); this.board.leanBack(); }
+        hud.idle(text);
+        break;
+      }
     }
   }
 
@@ -259,7 +338,7 @@ export class App {
       h('div', null, h('p', null, `${f.leader}, ${f.title}, after ${s.round} rounds. ${f.lore}`),
         order.map(p => h('div.standing', { style: tint(p.faction) }, h('b', null, FACTIONS[p.faction].name, p.name !== FACTIONS[p.faction].name ? `, ${p.name}` : ''), h('strong', null, icon('authority'), p.authority),
           h('small', null, Object.entries(p.tally).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')))))),
-    { wide: true, foot: [h('button', { onclick: () => { m.close(); this.title(); } }, 'Title screen'), h('button.big', { onclick: () => { m.close(); this.play({ ...again, seed: (Math.random() * 2 ** 31) | 0, answers: [], breath: [], round: 1 }); } }, 'Play again')] });
+    { wide: true, foot: [h('button', { onclick: () => { m.close(); this.title(); } }, 'Title screen'), h('button.big', { onclick: () => { m.close(); this.play({ ...again, seed: (Math.random() * 2 ** 31) | 0, answers: [], round: 1 }); } }, 'Play again')] });
     this.hud.panel({ title: 'The game is over', foot: h('button.big', { onclick: () => this.title() }, 'Title screen') });
   }
 

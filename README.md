@@ -40,18 +40,20 @@ To put it online with GitHub Pages, open **Settings > Pages** in this repository
 
 ## What's in it
 
-- A 74-hex 3D map with a stepped seafloor and open water above it
+- A round, 284-hex 3D map that steps down like a bathtub, with open water above it
 - Four factions, each with five unlockable units, a building, a leader and a 12-card shop deck
 - 32 creatures, 48 faction cards and 10 relics
-- Timed secret orders, battles, ruins, sunken caches, coral, lures and every other rule in the design
+- Commands given one at a time in full view, lane battles without dice, reinforcements, secret pledges, ruins, sunken caches, coral, lures and every other rule in the design
 - Computer players at three levels
-- Saving after every choice, undo until dice or hidden cards are involved, and in-game rules
+- Saving after every choice, undo until loot, pledges or hidden cards are involved, and in-game rules
+
+![A battle in three lanes](docs/images/battle.jpg)
 
 ![The gallery](docs/images/gallery.jpg)
 
 ## Changing the rules
 
-Costs, unit stats, card texts and scoring numbers are all in [`src/engine/data.ts`](src/engine/data.ts). `RULES` holds the main numbers, `UNITS` the creatures and `CARDS` the shops. Some card effects also have code in [`src/engine/game.ts`](src/engine/game.ts).
+Costs, unit stats, card texts and scoring numbers are all in [`src/engine/data.ts`](src/engine/data.ts). `RULES` holds the main numbers, `UNITS` the creatures and `CARDS` the shops, and `COMMANDS`, `ROLES` and `PLEDGES` the battle system. Some card effects also have code in [`src/engine/game.ts`](src/engine/game.ts), and battles are played out in [`src/engine/standoff.ts`](src/engine/standoff.ts). The map's rings are at the top of [`src/engine/map.ts`](src/engine/map.ts).
 
 After changing something, let the computer play a batch of games and report who wins:
 
@@ -65,7 +67,7 @@ What the first batches showed is in [docs/balance.md](docs/balance.md).
 ## Models and cards as files
 
 - [`assets/models`](assets/models): every creature, leader, building, relic and piece of scenery as `.glb`, with colors stored on the vertices. Blender opens them directly, and Unity can import them with its glTFast package.
-- [`assets/cards`](assets/cards): all 48 shop cards, the units, relics, orders and card backs at 63 x 88 mm and 300 dpi.
+- [`assets/cards`](assets/cards): all 48 shop cards, the units, relics, Commands and card backs at 63 x 88 mm and 300 dpi.
 
 Both are made from the code. Rebuild them with `npm run dev` running and `CHROME=/path/to/chrome node scripts/export.mjs http://localhost:5173`.
 

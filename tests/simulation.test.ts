@@ -25,12 +25,12 @@ describe('whole games played by the computer', () => {
         expect(s.winners!.length).toBeGreaterThan(0);
         expect(s.round).toBeLessThan(40);
       }
-    }, 90_000);
+    }, 240_000);
   }
 
   it('rebuilds the same game from its seed and answers', async () => {
     const a = await play(99, 4);
     const b = await play(99, 4, a.g.answers);
     expect(b.s).toEqual(a.s);
-  }, 60_000);
+  }, 120_000);
 });

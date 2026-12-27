@@ -1,6 +1,6 @@
 import { CARDS, LOOT, OPTIONS, RES, RULES, UNITS, starterOf, stepUnit, unlockCost } from './data';
 import { hexDist } from './map';
-import type { BattleOption, Cost, DevAction, Hex, MoveMode, Player, Space, State, Unit } from './types';
+import type { Cost, DevAction, HelpOption, Hex, MoveMode, Player, Space, State, Unit } from './types';
 
 // Read-only questions about the state. Shared by the engine, the computer
 // players and the interface, so all three always agree on what is legal.
@@ -103,15 +103,16 @@ export function holders(s: State): (number | null)[] {
 export const heldBy = (s: State, p: number) => { const w = holders(s); return s.hexes.filter(h => w[h.id] === p); };
 export const lootLimit = (s: State, p: number) =>
   Math.min(RULES.lootMax, RULES.lootBase + Math.max(0, buildingsOf(s, p).length - 1));
-export const dominionTiles = (s: State, p: number) => heldBy(s, p).filter(h => h.tier === 3 || h.tier === 4).length;
+/** Tiles Swarming Tidepool needs for 1 and for 2 Authority from Many Waters. */
+export const manyWaters = (s: State) => RULES.manyWaters.map(n => n + RULES.emptySeat * (4 - s.players.length));
+export const dominionWorth = (h: Hex) => (h.tier === 3 ? 1 : h.tier === 4 ? RULES.dominionTwilight : 0);
+export const dominionTiles = (s: State, p: number) => heldBy(s, p).reduce((n, h) => n + dominionWorth(h), 0);
 /** Which loot table a tile uses; null means "1 coral, no roll" for ruins. */
 export const lootRow = (h: Hex) => (h.ruin ? null : LOOT[h.coral ? 2 : h.tier]);
 
 // ------------------------------------------------------------------- combat
 
-export interface BattleCtx { attacking: boolean; ambush?: boolean; openWater?: boolean; lunge?: boolean }
-
-export function unitAttack(s: State, u: Unit, ctx: BattleCtx): number {
+export function unitAttack(s: State, u: Unit): number {
   if (outOfDepth(s, u)) return 0;
   const d = def(u), h = s.hexes[u.hex], floor = u.depth === h.tier;
   let a = d.atk;
@@ -119,7 +120,7 @@ export function unitAttack(s: State, u: Unit, ctx: BattleCtx): number {
   switch (u.def) {
     case 'choir': if (u.depth <= 2) a--; break;
     case 'mason': if (!floor) a--; break;
-    case 'lurker': if (!floor) a--; else if (ctx.ambush && ctx.attacking && isReefTile(h)) a++; break;
+    case 'lurker': if (!floor) a--; break;
     case 'reaver': if (u.depth === 1) a--; break;
     case 'angler': if (u.depth < 4) a--; break;
     case 'keeper': if (floor && h.anemone) a++; break;
@@ -140,79 +141,31 @@ export function unitDefense(s: State, u: Unit): number {
   return Math.max(0, v);
 }
 
-/** Schooling bonus for a group: 0, 1 or 2. */
-export function schooling(s: State, p: number, group: Unit[]): number {
-  const n = group.reduce((t, u) => t + (def(u).schooling ?? 0), 0);
-  const tight = has(s.players[p], 'schools');
-  return n >= (tight ? 5 : 6) ? 2 : n >= (tight ? 2 : 3) ? 1 : 0;
-}
-
-export interface Strength { attack: number; defense: number; attackNotes: string[]; defenseNotes: string[] }
-
-export function strength(s: State, p: number, group: Unit[], ctx: BattleCtx): Strength {
-  const pl = s.players[p];
-  const out: Strength = { attack: 0, defense: 0, attackNotes: [], defenseNotes: [] };
-  if (!group.length) return out;
-  for (const u of group) { out.attack += unitAttack(s, u, ctx); out.defense += unitDefense(s, u); }
-  const add = (k: 'attack' | 'defense', n: number, why: string) => {
-    out[k] += n;
-    out[k === 'attack' ? 'attackNotes' : 'defenseNotes'].push(`+${n} ${why}`);
-  };
-  const h = s.hexes[group[0].hex], depth = group[0].depth, floor = depth === h.tier;
-  const school = schooling(s, p, group);
-  if (school) { add('attack', school, 'schooling'); add('defense', school, 'schooling'); }
-  if (pl.faction === 'reef' && floor) {
-    if (h.anemone) add('defense', 1, 'anemone');
-    if (h.coral && has(pl, 'wakes')) add('attack', 1, 'The Reef Wakes');
+/** Rough totals for a group, for tooltips. Battles look at one lane at a time. */
+export const sums = (s: State, group: Unit[]) => ({
+  attack: group.reduce((n, u) => n + unitAttack(s, u), 0), defense: group.reduce((n, u) => n + unitDefense(s, u), 0), hp: group.reduce((n, u) => n + u.hp, 0),
+});
+/** Units of two or more factions share this space. */
+export const contested = (s: State, sp: Space) => new Set(unitsAt(s, sp).map(u => u.owner)).size > 1;
+export const canFight = (s: State, sp: Space, p: number) => unitsAt(s, sp, p).some(u => !outOfDepth(s, u));
+export const sharedSpaces = (s: State): Space[] => {
+  const owner = new Map<number, number>(), out = new Map<number, Space>();
+  for (const u of s.units) {
+    const k = u.hex * 8 + u.depth, o = owner.get(k);
+    if (o === undefined) owner.set(k, u.owner); else if (o !== u.owner) out.set(k, { hex: u.hex, depth: u.depth });
   }
-  if (depth === 4 && has(pl, 'blackwater')) add('defense', 1, 'Black Water');
-  if (group.some(u => u.bait === s.round)) add('defense', 2, 'Bait Ball');
-  if (group.some(u => u.statue)) add('attack', 1, 'Statue of the Goddess');
-  if (ctx.attacking) {
-    if (ctx.ambush) add('attack', 1, 'ambush');
-    if (ctx.openWater && has(pl, 'hunters')) add('attack', 1, 'Open-Water Hunters');
-    if (ctx.lunge) add('attack', 1, 'Lunge');
-  }
-  return out;
-}
+  return [...out.values()];
+};
 
-/** Damage the winner deals, before shields and other reductions. */
-export const winnerDamage = (attack: number, defense: number, winners: number, losers: number) =>
-  Math.min(losers, winners, Math.max(1, attack - defense));
-
-export interface Odds { win: number; tie: number; lose: number; dmg: number }
-export function odds(attack: number, defense: number, attackers: number, defenders: number): Odds {
-  let win = 0, tie = 0, lose = 0;
-  for (let a = 1; a <= 3; a++) for (let d = 1; d <= 3; d++) {
-    const x = a + attack - d - defense;
-    if (x > 0) win++; else if (x === 0) tie++; else lose++;
-  }
-  return { win: win / 9, tie: tie / 9, lose: lose / 9, dmg: winnerDamage(attack, defense, attackers, defenders) };
-}
-
-export function battleOptions(s: State, p: number, from?: Space): BattleOption[] {
-  const out: BattleOption[] = [];
-  const pl = s.players[p];
-  for (const sp of from ? [from] : spacesOf(s, p)) {
-    const mine = unitsAt(s, sp, p).filter(u => !outOfDepth(s, u));
-    if (!mine.length) continue;
-    const foes = new Set(enemiesAt(s, sp, p).map(u => u.owner));
-    for (const t of foes) out.push({ from: sp, at: sp, kind: 'fight', target: t });
-    if (mine.some(u => u.def === 'needle')) {
-      for (const dd of [-1, 1]) {
-        const at = { hex: sp.hex, depth: sp.depth + dd };
-        for (const t of new Set(enemiesAt(s, at, p).map(u => u.owner))) out.push({ from: sp, at, kind: 'fight', target: t });
-      }
-    }
-    const h = s.hexes[sp.hex];
-    if (sp.depth !== h.tier) continue;
-    if (h.building !== null && h.building !== p && !unitsAt(s, sp, h.building).length)
-      out.push({ from: sp, at: sp, kind: 'clear', target: h.building, what: 'building' });
-    const reef = reefPlayer(s);
-    if (h.coral && pl.faction !== 'reef' && canClear(s, h, mine.length, reef))
-      out.push({ from: sp, at: sp, kind: 'clear', target: reef, what: h.anemone ? 'anemone' : 'coral' });
-  }
-  return out;
+/** An unguarded enemy piece this player's group could remove here. */
+export function clearable(s: State, sp: Space, p: number): 'building' | 'coral' | 'anemone' | null {
+  const h = s.hexes[sp.hex];
+  if (sp.depth !== h.tier || contested(s, sp)) return null;
+  const n = unitsAt(s, sp, p).filter(u => !outOfDepth(s, u)).length;
+  if (!n) return null;
+  if (h.building !== null && h.building !== p) return 'building';
+  if (h.coral && s.players[p].faction !== 'reef' && canClear(s, h, n, reefPlayer(s))) return h.anemone ? 'anemone' : 'coral';
+  return null;
 }
 
 export function canClear(s: State, h: Hex, attackers: number, reef: number): boolean {
@@ -224,17 +177,26 @@ export function canClear(s: State, h: Hex, attackers: number, reef: number): boo
 // ----------------------------------------------------------------- movement
 
 export const canMove = (s: State, u: Unit) => u.stuck < s.round;
+/** Nobody in this group has used a Command yet this round. */
+export const fresh = (s: State, sp: Space, p: number) => unitsAt(s, sp, p).every(u => !u.wake);
+/** Fresh groups can leave before a battle. The Current can even when spent, but nobody can once braced. */
+export const canWithdraw = (s: State, sp: Space, p: number) => {
+  const us = unitsAt(s, sp, p);
+  return us.every(u => canMove(s, u) && (!u.wake || (u.wake === 1 && s.players[p].faction === 'current')));
+};
+/** Commands for a round: one more while the step 4 unit is on the board. */
+export const commandsFor = (s: State, p: number) => RULES.commands + (s.units.some(u => u.owner === p && def(u).role === 'commander') ? 1 : 0);
+/** No two rivals are close enough to matter to each other yet. */
+export const quiet = (s: State) => !s.units.some(u => s.units.some(o => o.owner !== u.owner && dist(s, u.hex, o.hex) <= RULES.quiet));
 
-/** How many hexes this group can swim with a normal Move. */
-function pace(s: State, group: Unit[], depth: number, mode: MoveMode): number {
-  if (mode === 'scramble' || mode === 'split' || mode === 'creep' || mode === 'voice') return 1;
-  if (mode === 'dash') return group.some(u => def(u).slow) ? 1 : 2;
-  let n = 3;
+/** How many hexes this group can swim. */
+function pace(group: Unit[], depth: number, mode: MoveMode): number {
+  if (mode === 'drift' || mode === 'split' || mode === 'creep' || mode === 'voice') return 1;
+  if (mode === 'dash') return 2;
+  let n = 9;
   for (const u of group) {
     const d = def(u);
-    let k = !d.slow && d.home === depth ? 2 : 1;
-    if (u.def === 'sailfin' && depth === 3) k = 3;
-    n = Math.min(n, k);
+    n = Math.min(n, !d.slow && d.home === depth ? RULES.homePace + (u.def === 'sailfin' ? 1 : 0) : RULES.pace);
   }
   return n;
 }
@@ -254,6 +216,7 @@ export function moveTargets(s: State, ids: number[], mode: MoveMode): Target[] {
   const p = group[0].owner, pl = s.players[p];
   const from: Space = { hex: group[0].hex, depth: group[0].depth };
   if (group.some(u => u.owner !== p || !sameSpace(u, from) || !canMove(s, u))) return [];
+  if (mode === 'move' && !fresh(s, from, p)) return [];
   // The Statue binds its group together.
   for (const u of group) {
     if (u.statue && unitsAt(s, from, p).some(o => o.statue === u.statue && !ids.includes(o.id))) return [];
@@ -263,7 +226,7 @@ export function moveTargets(s: State, ids: number[], mode: MoveMode): Target[] {
 
   // Who sets the depth limit? Escorted units don't.
   const escort = new Set<number>();
-  if (mode === 'move' || mode === 'scramble' || mode === 'dash' || mode === 'voice') {
+  if (mode === 'move' || mode === 'drift' || mode === 'dash' || mode === 'voice') {
     if (group.some(u => u.def === 'queen')) {
       group.filter(u => u.def === 'brood').slice(0, 3).forEach(u => escort.add(u.id));
     }
@@ -286,7 +249,17 @@ export function moveTargets(s: State, ids: number[], mode: MoveMode): Target[] {
     if (sp.depth < 1 || sp.depth > tier) return false;
     return ranges.every(r => sp.depth <= r || sp.depth < from.depth);
   };
-  const ends = (sp: Space) => sp.hex === from.hex || roomFor(s, sp.hex, p, w, idSet);
+  const crowd = new Map<number, number>(), own = new Map<number, number>(), foes = new Set<number>();
+  for (const u of s.units) {
+    if (u.owner !== p) foes.add(u.hex * 8 + u.depth);
+    if (idSet.has(u.id)) continue;
+    crowd.set(u.hex, (crowd.get(u.hex) ?? 0) + weight(u));
+    if (u.owner === p) own.set(u.hex, (own.get(u.hex) ?? 0) + weight(u));
+  }
+  const ends = (sp: Space) => sp.hex === from.hex || ((crowd.get(sp.hex) ?? 0) + w <= RULES.hexCap && (own.get(sp.hex) ?? 0) + w <= RULES.hexCapPerFaction);
+  // Swimming into enemies stops the group there, unless every one of them is a Scout.
+  const free = group.every(u => def(u).role === 'scout');
+  const blocks = (sp: Space) => !free && foes.has(sp.hex * 8 + sp.depth);
 
   const out = new Map<number, Target>();
   const put = (sp: Space, steps: number) => {
@@ -298,7 +271,7 @@ export function moveTargets(s: State, ids: number[], mode: MoveMode): Target[] {
   if (mode === 'slide') {
     if (!slideDepths(pl).includes(from.depth)) return [];
     if (OPTIONS.coralRaisesTile && s.hexes[from.hex].coral && from.depth === s.hexes[from.hex].tier) return [];
-    flood(s, from, slideLength(pl), (sp, base) => sp.depth === base.depth && fits(sp)).forEach(([sp, n]) => put(sp, n));
+    flood(s, from, slideLength(pl), (sp, base) => sp.depth === base.depth && fits(sp), blocks).forEach(([sp, n]) => put(sp, n));
     return [...out.values()];
   }
   if (mode === 'creep') {
@@ -310,16 +283,16 @@ export function moveTargets(s: State, ids: number[], mode: MoveMode): Target[] {
     return [...out.values()];
   }
 
-  const steps = pace(s, group, from.depth, mode);
+  const steps = pace(group, from.depth, mode);
   const step = (sp: Space, base: Space) => Math.abs(sp.depth - base.depth) <= 1 && fits(sp);
-  flood(s, from, steps, step).forEach(([sp, n]) => put(sp, n));
+  flood(s, from, steps, step, blocks).forEach(([sp, n]) => put(sp, n));
   if (mode === 'move' && has(pl, 'scent')) {
-    flood(s, from, steps + 1, step).forEach(([sp, n]) => { if (enemiesAt(s, sp, p).length) put(sp, n); });
+    flood(s, from, steps + 1, step, blocks).forEach(([sp, n]) => { if (foes.has(sp.hex * 8 + sp.depth)) put(sp, n); });
   }
   if (mode !== 'split') {
     for (const dd of [-2, -1, 1, 2]) {
       const sp = { hex: from.hex, depth: from.depth + dd };
-      if (fits(sp)) put(sp, 0);
+      if (fits(sp) && !(Math.abs(dd) === 2 && blocks({ hex: from.hex, depth: from.depth + dd / 2 }))) put(sp, 0);
     }
   }
   if (mode === 'move' && has(pl, 'tunnels') && s.hexes[from.hex].coral && from.depth === s.hexes[from.hex].tier) {
@@ -330,7 +303,7 @@ export function moveTargets(s: State, ids: number[], mode: MoveMode): Target[] {
   return [...out.values()];
 }
 
-function flood(s: State, from: Space, steps: number, ok: (sp: Space, base: Space) => boolean): [Space, number][] {
+function flood(s: State, from: Space, steps: number, ok: (sp: Space, base: Space) => boolean, stop: (sp: Space) => boolean): [Space, number][] {
   const seen = new Set([from.hex * 8 + from.depth]);
   let edge: Space[] = [from];
   const out: [Space, number][] = [];
@@ -340,7 +313,7 @@ function flood(s: State, from: Space, steps: number, ok: (sp: Space, base: Space
       const sp = { hex: nb, depth: b.depth + dd }, k = nb * 8 + sp.depth;
       if (seen.has(k) || !ok(sp, b)) continue;
       seen.add(k);
-      next.push(sp);
+      if (!stop(sp)) next.push(sp);
       out.push([sp, n]);
     }
     edge = next;
@@ -349,11 +322,63 @@ function flood(s: State, from: Space, steps: number, ok: (sp: Space, base: Space
 }
 
 export function movableSpaces(s: State, p: number, mode: MoveMode): Space[] {
-  return spacesOf(s, p).filter(sp => unitsAt(s, sp, p).some(u => {
+  return spacesOf(s, p).filter(sp => (mode !== 'move' || fresh(s, sp, p)) && unitsAt(s, sp, p).some(u => {
     if (mode === 'voice' && u.def !== 'brood') return false;
     const group = u.statue ? unitsAt(s, sp, p).filter(o => o.statue === u.statue).map(o => o.id) : [u.id];
     return moveTargets(s, group, mode).length > 0;
   }));
+}
+
+// ------------------------------------------------------- retreat and reserves
+
+/** Hexes a player calls home: its buildings, or its starting tile if it has none. */
+const homes = (s: State, p: number) => { const b = buildingsOf(s, p); return b.length ? b : s.hexes.filter(h => h.start === s.players[p].corner); };
+export const homeDist = (s: State, p: number, hex: number) => Math.min(...homes(s, p).map(h => dist(s, h.id, hex)));
+
+/** Where a whole group can flee: 1 hex, up to 1 level, closer to home, with no enemies at any depth. */
+export function retreatDests(s: State, sp: Space, p: number): Space[] {
+  const group = unitsAt(s, sp, p), w = group.reduce((n, u) => n + weight(u), 0), now = homeDist(s, p, sp.hex);
+  if (!group.length) return [];
+  const range = Math.min(...group.map(u => rangeOf(s, u))), out: Space[] = [];
+  for (const n of s.hexes[sp.hex].nbrs) {
+    if (now > 0 && homeDist(s, p, n) >= now) continue;
+    if (s.units.some(u => u.hex === n && u.owner !== p) || !roomFor(s, n, p, w)) continue;
+    for (const d of [sp.depth - 1, sp.depth, sp.depth + 1]) {
+      if (d >= 1 && d <= s.hexes[n].tier && (d <= range || d < sp.depth)) out.push({ hex: n, depth: d });
+    }
+  }
+  return out;
+}
+/** Where a trapped, beaten unit washes up. */
+export function washUp(s: State, u: Unit): Space {
+  const w = weight(u), fits = (h: Hex) => roomFor(s, h.id, u.owner, w, new Set([u.id]));
+  const near = [...homes(s, u.owner)].sort((a, b) => dist(s, a.id, u.hex) - dist(s, b.id, u.hex));
+  const h = near.find(fits) ?? [...s.hexes].sort((a, b) => dist(s, a.id, near[0].id) - dist(s, b.id, near[0].id)).find(fits)!;
+  return { hex: h.id, depth: Math.min(h.tier, rangeOf(s, u)) };
+}
+
+/** Fresh groups a single step from a battle, which a kept Command can bring in. */
+export function helpOptions(s: State, at: Space, p: number, needle = false): HelpOption[] {
+  const out: HelpOption[] = [], pl = s.players[p];
+  const all = s.units.filter(u => u.hex === at.hex).reduce((n, u) => n + weight(u), 0);
+  const mine = s.units.filter(u => u.hex === at.hex && u.owner === p).reduce((n, u) => n + weight(u), 0);
+  for (const sp of spacesOf(s, p)) {
+    if (sameSpace(sp, at) || Math.abs(sp.depth - at.depth) > 1 || dist(s, sp.hex, at.hex) > 1 || !fresh(s, sp, p)) continue;
+    if (needle && sp.hex !== at.hex) continue;
+    const units = unitsAt(s, sp, p).filter(u => canMove(s, u) && !u.statue && (at.depth <= rangeOf(s, u) || at.depth < sp.depth) &&
+      (sp.hex === at.hex || (all + weight(u) <= RULES.hexCap && mine + weight(u) <= RULES.hexCapPerFaction)) && (!needle || u.def === 'needle'));
+    if (!units.length) continue;
+    const room = sp.hex === at.hex ? 9 : Math.min(RULES.hexCap - all, RULES.hexCapPerFaction - mine);
+    const school = pl.faction === 'tidepool' && units.filter(u => def(u).schooling).length > RULES.helpers;
+    out.push({ from: sp, units: units.map(u => u.id), max: Math.min(needle ? 1 : school ? RULES.helpers + 1 : RULES.helpers, room) });
+  }
+  return out;
+}
+/** Is this a legal party of reinforcements from that option? */
+export function helpOk(s: State, o: HelpOption, ids: number[]): boolean {
+  const us = ids.map(id => s.units.find(u => u.id === id)!);
+  if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !o.units.includes(id)) || us.reduce((n, u) => n + weight(u), 0) > Math.max(o.max, weight(us[0]))) return false;
+  return ids.length <= RULES.helpers || (ids.length <= o.max && us.every(u => def(u).schooling));
 }
 
 // -------------------------------------------------------------------- coral
@@ -414,6 +439,8 @@ export const buildSpots = (s: State, p: number): Hex[] =>
   buildingsOf(s, p).length >= RULES.buildingSupply ? [] :
     s.hexes.filter(h => terrain(h) <= 2 && h.building === null && holder(s, h) === p);
 export const hasMarket = (s: State, p: number) => s.hexes.some(h => isReefTile(h) && holder(s, h) === p);
+/** How many matching resources buy 1 other: fewer while you hold a reef tile. */
+export const swapRate = (s: State, p: number) => (hasMarket(s, p) ? RULES.marketRate : RULES.swapRate);
 export const buyLimit = (s: State, p: number) => (hasMarket(s, p) ? 2 : 1);
 
 export function cardProblem(s: State, p: number, card: string): string | null {
@@ -438,8 +465,9 @@ export function devActions(s: State, p: number): DevAction[] {
     for (const c of pl.shop) if (canPay(pl, CARDS[c].cost) && !cardProblem(s, p, c)) out.push({ a: 'buy', card: c });
     if (canPay(pl, RULES.refreshCost) && pl.deck.length) out.push({ a: 'refresh' });
   }
-  if (hasMarket(s, p) && !isUsed(pl, 'swap')) {
-    for (const from of RES) if (pl.res[from] >= 2) for (const to of RES) if (to !== from && to !== 'rock') out.push({ a: 'swap', from, to });
+  if (!isUsed(pl, 'swap')) {
+    const rate = swapRate(s, p);
+    for (const from of RES) if (pl.res[from] >= rate) for (const to of RES) if (to !== from && to !== 'rock') out.push({ a: 'swap', from, to });
   }
   if (pl.faction === 'reef') {
     for (const h of growSpots(s, p)) if (canPay(pl, RULES.coralCost) || freeGrowth(s, p, h)) out.push({ a: 'grow', hex: h.id });
@@ -449,8 +477,17 @@ export function devActions(s: State, p: number): DevAction[] {
         out.push({ a: 'anemone', hex: h.id, free: true });
     }
   }
+  if (canRecruit(s, p)) out.push({ a: 'recruit' });
   out.push({ a: 'done' });
   return out;
+}
+
+/** One free Recruit each round, and a second one for seaweed. */
+export function canRecruit(s: State, p: number): boolean {
+  const pl = s.players[p];
+  if (isUsed(pl, 'recruit2') || (isUsed(pl, 'recruit') && !canPay(pl, RULES.secondRecruit))) return false;
+  const left = isUsed(pl, 'recruit') ? { ...pl, res: Object.fromEntries(RES.map(r => [r, pl.res[r] - (RULES.secondRecruit[r] ?? 0)])) as Player['res'] } : pl;
+  return recruitTypes(s, p).some(t => canPay(left, UNITS[t].recruit) && placeSpots(s, p, t).length);
 }
 
 /** Unit types this player may place with Recruit right now. */
@@ -495,8 +532,3 @@ export function vigilGlow(s: State, u: Unit): number {
   const deacon = s.units.some(d => d.def === 'deacon' && d.owner === u.owner && d.hex === u.hex);
   return (s.hexes[u.hex].tier >= 4 ? 2 : 1) + (deacon ? 1 : 0);
 }
-
-export const planSeconds = (s: State) => {
-  const top = Math.max(...s.players.map(p => p.step));
-  return top >= 4 ? RULES.clock.step4 : top >= 2 ? RULES.clock.step2 : RULES.clock.start;
-};

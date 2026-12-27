@@ -7,8 +7,7 @@ import '../src/ui/style.css';
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { CARDS, FACTION_IDS, FACTIONS, ORDER_NAMES, ORDER_TEXT, RELICS, UNITS, unitsOf } from '../src/engine/data';
-import type { OrderKind } from '../src/engine/types';
+import { CARDS, COMMANDS, FACTION_IDS, FACTIONS, RELICS, UNITS, unitsOf } from '../src/engine/data';
 import { pending, setSharpness } from '../src/ui/art';
 import { cardView, relicView, tint, unitView } from '../src/ui/cards';
 import { h } from '../src/ui/dom';
@@ -23,7 +22,7 @@ const add = (file: string, el: HTMLElement) => { el.dataset.file = file; host.ap
 for (const c of Object.values(CARDS)) add(`shop/${c.faction}/${c.id}`, cardView(c.id));
 for (const f of FACTION_IDS) for (const u of unitsOf(f)) if (!u.shop) add(`units/${f}/${u.step}-${u.id}`, unitView(u.id));
 for (const r of Object.keys(RELICS)) add(`relics/${r}`, relicView(r));
-for (const k of Object.keys(ORDER_NAMES) as OrderKind[]) add(`orders/${k}`, h('div.card.big', null, icon(k), h('h2', null, ORDER_NAMES[k]), h('p', null, ORDER_TEXT[k])));
+for (const [k, c] of Object.entries(COMMANDS)) add(`commands/${k}`, h('div.card.big', null, icon(k === 'pass' ? 'tide' : k), h('h2', null, c.name), h('p', null, c.text)));
 for (const f of FACTION_IDS) add(`backs/${f}`, h('div.card.big', { style: { ...tint(f), 'border-color': FACTIONS[f].color } }, icon('back'), h('h2', null, FACTIONS[f].name)));
 
 const models: Record<string, () => Sculpt> = {};

@@ -6,11 +6,17 @@ import { CREATURES } from './creatures';
 import { BUILDINGS, TILE } from './props';
 import { Sculpt, figureMaterial, lite } from './sculpt';
 
-const W = Math.sqrt(3), STEP = 1.0;
+/** Hex size, from center to corner. */
+const SIZE = 1.25;
+const W = Math.sqrt(3) * SIZE, ROW = 1.5 * SIZE, STEP = 1.25;
+/** Where the seafloor under everything lies, and how far out the bowl reaches. */
+const BED = -7.2, RIM = 20.6;
 export const DEPTH_COLORS = ['', '#ffe08a', '#ff9bb0', '#4fe3c4', '#8b9bff', '#d07bff'];
 const FLOOR_COLORS = ['', '#ecd49a', '#e8a08c', '#3f9d8c', '#37468f', '#1d1438'];
 const depthY = (d: number) => -(d - 1) * STEP;
-const hexPos = (h: Hex) => new THREE.Vector3(h.x * W, depthY(h.tier), h.r * 1.5);
+const hexPos = (h: Hex) => new THREE.Vector3(h.x * W, depthY(h.tier), h.r * ROW);
+
+const SUN = new THREE.Vector3(16, 36, 20);
 
 export interface Marker extends Space { color?: string; label?: string; strong?: boolean }
 
@@ -23,7 +29,7 @@ interface Figure {
 export class BoardView {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(38, 1, 0.1, 320);
+  camera = new THREE.PerspectiveCamera(38, 1, 0.2, 420);
   controls: OrbitControls;
   onPick: (sp: Space | null, unit: number | null) => void = () => {};
   onHover: (sp: Space | null, unit: number | null, x: number, y: number) => void = () => {};
@@ -36,11 +42,17 @@ export class BoardView {
   private mat = figureMaterial(this.time);
   private geos = new Map<string, THREE.BufferGeometry>();
   private figures = new Map<number, Figure>();
-  private rows: THREE.Group[] = [];
+  /** The back and front halves of the bowl. Side view hides the front one. */
+  private halves: THREE.Group[] = [];
+  private sun!: THREE.DirectionalLight;
   private terrain: THREE.Mesh[] = [];
   private pieces = new Map<string, THREE.Mesh>();
   private markers = new THREE.Group();
   private layer = new THREE.Group();
+  /** Shields over braced groups and crossed blades over shared spaces. */
+  private badges = new THREE.Group();
+  /** The player at this screen, whose lanes stand nearest in a battle. */
+  mine: number | null = null;
   private bursts: { p: THREE.Points; v: Float32Array; t: number }[] = [];
   private s: State | null = null;
   private selected = new Set<number>();
@@ -50,9 +62,11 @@ export class BoardView {
   private down = { x: 0, y: 0, t: 0 };
   private baseGeo = new THREE.CylinderGeometry(0.3, 0.33, 0.07, 28);
   private ringGeo = new THREE.TorusGeometry(0.33, 0.022, 6, 36);
-  private hexRing = ringShape(0.93, 0.8);
-  private hexDisc = new THREE.ShapeGeometry(hexShape(0.8));
+  private hexRing = ringShape(0.93 * SIZE, 0.81 * SIZE);
+  private hexDisc = new THREE.ShapeGeometry(hexShape(0.81 * SIZE));
   private ownerMats: THREE.MeshStandardMaterial[] = [];
+  /** The same colors with the light gone out, for spent units. */
+  private spentMats: THREE.MeshStandardMaterial[] = [];
   private rayMat!: THREE.ShaderMaterial;
   private terrainMat!: THREE.MeshStandardMaterial;
 
@@ -68,10 +82,10 @@ export class BoardView {
     this.hexDisc.rotateX(-Math.PI / 2);
     this.ringGeo.rotateX(Math.PI / 2);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.09, minDistance: 5, maxDistance: 34, maxPolarAngle: 1.5, minPolarAngle: 0.05, zoomSpeed: 0.8, panSpeed: 0.8 });
+    Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.09, minDistance: 6, maxDistance: 74, maxPolarAngle: 1.5, minPolarAngle: 0.05, zoomSpeed: 0.8, panSpeed: 0.8 });
     this.controls.addEventListener('start', () => { this.goal = null; });
     this.ocean();
-    this.scene.add(this.markers, this.layer);
+    this.scene.add(this.markers, this.layer, this.badges);
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', e => { this.down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
     el.addEventListener('pointerup', e => {
@@ -130,8 +144,8 @@ export class BoardView {
     this.camera.setViewOffset(w, h, (i.right - i.left) / 2, (i.bottom - i.top) / 2, w, h);
     this.camera.updateProjectionMatrix();
     this.fit = (h / fh) * Math.max(1, 1.2 / (fw / fh));
-    this.controls.maxDistance = 34 * this.fit;
-    (this.scene.fog as THREE.FogExp2).density = 0.0125 / this.fit;
+    this.controls.maxDistance = 74 * this.fit;
+    (this.scene.fog as THREE.FogExp2).density = 0.0062 / this.fit;
     const off = this.camera.position.clone().sub(this.controls.target).multiplyScalar(this.fit / was);
     this.camera.position.copy(this.controls.target).add(off);
     if (this.goal) this.goal.pos.sub(this.goal.look).multiplyScalar(this.fit / was).add(this.goal.look);
@@ -141,8 +155,8 @@ export class BoardView {
 
   private ocean() {
     const sc = this.scene;
-    sc.fog = new THREE.FogExp2('#0a3a58', 0.0125);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(150, 24, 16), new THREE.ShaderMaterial({
+    sc.fog = new THREE.FogExp2('#0a3a58', 0.0062);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(210, 24, 16), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       vertexShader: 'varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `varying vec3 p; void main(){ float t = clamp(p.y*0.5+0.5,0.0,1.0);
@@ -152,15 +166,16 @@ export class BoardView {
     sc.add(dome);
     sc.add(new THREE.HemisphereLight('#bff2ff', '#22365e', 1.35));
     const sun = new THREE.DirectionalLight('#fff2d2', 2.3);
-    sun.position.set(7, 16, 9);
+    sun.position.copy(SUN);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 40 });
+    Object.assign(sun.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 1, far: 90 });
+    this.sun = sun;
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.02;
-    sc.add(sun);
-    const deep = new THREE.PointLight('#9a6bff', 14, 7, 1.6);
-    deep.position.set(0, -2.6, 0);
+    sc.add(sun, sun.target);
+    const deep = new THREE.PointLight('#9a6bff', 30, 11, 1.6);
+    deep.position.set(0, -3.2, 0);
     sc.add(deep);
 
     // Shafts of light
@@ -170,14 +185,14 @@ export class BoardView {
       fragmentShader: 'varying vec2 u; varying float k; void main(){ float a = smoothstep(0.0,0.5,u.x)*smoothstep(1.0,0.5,u.x)*smoothstep(0.0,0.9,u.y); gl_FragColor = vec4(0.55,0.95,1.0, a*0.05*(0.35+k)); }',
     });
     for (let i = 0; i < 9; i++) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4 + (i % 3), 20), this.rayMat);
-      m.position.set(-11 + i * 2.7, 4, -7 + (i * 5) % 9);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(2.4 + (i % 3) * 1.6, 34), this.rayMat);
+      m.position.set(-22 + i * 5.4, 7, -14 + (i * 10) % 19);
       m.rotation.set(0, i * 0.5, -0.32);
       sc.add(m);
     }
     // Drifting specks
-    const n = 420, p = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { p[i * 3] = (Math.random() - 0.5) * 34; p[i * 3 + 1] = Math.random() * 14 - 6; p[i * 3 + 2] = (Math.random() - 0.5) * 34; }
+    const n = 800, p = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { p[i * 3] = (Math.random() - 0.5) * 64; p[i * 3 + 1] = Math.random() * 14 - 6; p[i * 3 + 2] = (Math.random() - 0.5) * 64; }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(p, 3));
     sc.add(new THREE.Points(g, new THREE.ShaderMaterial({
@@ -186,45 +201,64 @@ export class BoardView {
       fragmentShader: 'void main(){ float d = length(gl_PointCoord-0.5); gl_FragColor = vec4(0.75,0.95,1.0, smoothstep(0.5,0.1,d)*0.35); }',
     })));
     // Sea bed around the board
-    const bed = new THREE.Mesh(new THREE.CircleGeometry(60, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#17394f', roughness: 1 }));
-    bed.position.y = -6.4;
+    const bed = new THREE.Mesh(new THREE.CircleGeometry(110, 64).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#17394f', roughness: 1 }));
+    bed.position.y = BED;
     bed.receiveShadow = true;
     sc.add(bed);
   }
 
-  /** Build the stepped seafloor once the map is known. */
+  /** Build the stepped bowl once the map is known. */
   private build(s: State) {
-    for (const r of this.rows) this.scene.remove(r);
-    this.rows = []; this.terrain = [];
+    for (const r of this.halves) this.scene.remove(r);
+    this.halves = []; this.terrain = [];
     this.pieces.clear();
-    this.terrainMat = terrainMaterial(this.time);
-    for (let r = -5; r <= 5; r++) {
-      const group = new THREE.Group(), hexes = s.hexes.filter(h => h.r === r);
-      const m = new THREE.Mesh(terrainGeometry(hexes), this.terrainMat);
+    this.terrainMat ??= terrainMaterial(this.time);
+    for (const front of [false, true]) {
+      const group = new THREE.Group(), hexes = s.hexes.filter(h => h.r > 0 === front);
+      const m = new THREE.Mesh(terrainGeometry(hexes, s.hexes), this.terrainMat);
       m.userData.hexes = hexes.map(h => h.id);
       m.castShadow = m.receiveShadow = true;
-      group.add(m);
+      const rim = new THREE.Mesh(this.geo2(`rim-${front}`, () => rimGeometry(front)), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }));
+      rim.receiveShadow = true;
+      group.add(m, rim);
       this.terrain.push(m);
-      // Dressing, kept to the edges so units stay readable.
-      const deco = new Sculpt();
+      // Dressing, kept to the edges so units stay readable. Each kind of plant is drawn once and repeated.
+      const spots = new Map<string, THREE.Matrix4[]>(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
       for (const h of hexes) {
         const p = hexPos(h), seed = h.id;
-        const spots = [0, 1, 2, 3, 4, 5].map(k => (k * 60 + 30) * Math.PI / 180);
-        const place = (kind: string, k: number, scale: number, d = 0.72) => { const a = spots[(seed + k) % 6]; deco.put(lite(() => TILE[kind](seed + k), 0.6), [p.x + Math.cos(a) * d, p.y, p.z + Math.sin(a) * d], scale, [0, seed * 1.3 + k, 0]); };
-        if (h.ruin) deco.put(TILE.ruin(), [p.x, p.y, p.z], 0.92, [0, h.id * 0.8, 0]);
-        else if (h.tier === 1) { place('kelp', 0, 0.85); if (seed % 2) place('shells', 3, 0.9, 0.62); else place('kelp', 2, 0.6); }
-        else if (h.tier === 2) { place('corals', 0, 0.72); place('corals', 2 + (seed % 2), 0.55); if (seed % 3 === 0) place('kelp', 4, 0.6); }
+        const put = (key: string, x: number, z: number, scale: number, yaw: number) => {
+          if (!spots.has(key)) spots.set(key, []);
+          spots.get(key)!.push(new THREE.Matrix4().compose(new THREE.Vector3(x, p.y, z), q.setFromAxisAngle(up, yaw), new THREE.Vector3(scale, scale, scale)));
+        };
+        const place = (kind: string, k: number, scale: number, d = 0.74) => {
+          const a = (((seed + k) % 6) * 60 + 30) * Math.PI / 180;
+          put(`${kind}:${(seed + k) % 3}`, p.x + Math.cos(a) * d * SIZE, p.z + Math.sin(a) * d * SIZE, scale * 1.15, seed * 1.3 + k);
+        };
+        if (h.ruin) put('ruin:0', p.x, p.z, 1.12, h.id * 0.8);
+        else if (h.tier === 1) { place('kelp', 0, 0.85); if (seed % 2) place('shells', 3, 0.9, 0.64); else if (seed % 3) place('kelp', 2, 0.6); }
+        else if (h.tier === 2) { place('corals', 0, 0.72); if (seed % 2) place('corals', 3, 0.55); if (seed % 3 === 0) place('kelp', 4, 0.6); }
         else if (h.tier === 3) { place('kelp', 1, 1.05); if (seed % 2) place('corals', 4, 0.45); }
         else if (h.tier === 4) { place('glowcaps', 0, 1); place(seed % 2 ? 'vent' : 'glowcaps', 3, 0.85); }
         else { place('abyssSpire', 1, 0.95); place('vent', 4, 0.7); }
       }
-      const d = new THREE.Mesh(deco.build(), this.mat);
-      d.castShadow = d.receiveShadow = true;
-      group.add(d);
-      this.rows.push(group);
+      for (const [key, list] of spots) {
+        const [kind, seed] = key.split(':');
+        const d = new THREE.InstancedMesh(this.geo(`deco-${key}`, () => lite(() => TILE[kind](+seed), 0.45)), this.mat, list.length);
+        list.forEach((x, i) => d.setMatrixAt(i, x));
+        d.receiveShadow = true;
+        d.castShadow = !/shells|kelp/.test(kind);
+        group.add(d);
+      }
+      this.halves.push(group);
       this.scene.add(group);
     }
     this.ownerMats = s.players.map(p => new THREE.MeshStandardMaterial({ color: FACTIONS[p.faction].color, roughness: 0.4, metalness: 0.25, emissive: FACTIONS[p.faction].color, emissiveIntensity: 0.18 }));
+    this.spentMats = s.players.map(p => new THREE.MeshStandardMaterial({ color: new THREE.Color(FACTIONS[p.faction].color).multiplyScalar(0.22), roughness: 0.9 }));
+  }
+  private geo2(key: string, make: () => THREE.BufferGeometry) {
+    let g = this.geos.get(key);
+    if (!g) { g = make(); this.geos.set(key, g); }
+    return g;
   }
 
   private geo(key: string, make: () => Sculpt): THREE.BufferGeometry {
@@ -233,11 +267,22 @@ export class BoardView {
     return g;
   }
 
+  /** The shadow map covers what the camera is looking at, so it stays sharp up close. */
+  private aimSun() {
+    const c = this.controls.target, span = THREE.MathUtils.clamp(Math.ceil(this.camera.position.distanceTo(c) / this.fit / 6) * 5, 10, 24), cam = this.sun.shadow.camera;
+    const x = Math.round(c.x / 2) * 2 * (span < 24 ? 1 : 0), z = Math.round(c.z / 2) * 2 * (span < 24 ? 1 : 0);
+    if (this.sun.target.position.x === x && this.sun.target.position.z === z && cam.right === span) return;
+    this.sun.target.position.set(x, 0, z);
+    this.sun.position.set(x, 0, z).add(SUN);
+    Object.assign(cam, { left: -span, right: span, top: span, bottom: -span });
+    cam.updateProjectionMatrix();
+  }
+
   // ---------------------------------------------------------------- state
 
   /** Match the board to the state. Figures glide to their new places. */
   sync(s: State, snap = false) {
-    if (!this.s || this.s.seed !== s.seed || this.s.players.length !== s.players.length || !this.rows.length) {
+    if (!this.s || this.s.seed !== s.seed || this.s.players.length !== s.players.length || !this.halves.length) {
       for (const f of this.figures.values()) this.drop(f);
       this.figures.clear();
       this.build(s);
@@ -248,26 +293,32 @@ export class BoardView {
     // Group units by space
     const spaces = new Map<number, Unit[]>();
     for (const u of s.units) { const k = u.hex * 8 + u.depth; if (!spaces.has(k)) spaces.set(k, []); spaces.get(k)!.push(u); }
-    const alive = new Set<number>();
+    const alive = new Set<number>(), lanes = this.lanes(s), marks: { at: Space; kind: 'fight' | 'brace' }[] = [];
     for (const list of spaces.values()) {
       list.sort((a, b) => a.owner - b.owner || UNITS[b.def].step - UNITS[a.def].step || a.id - b.id);
       const h = s.hexes[list[0].hex], hover = list[0].depth < h.tier, c = hexPos(h);
       const crowded = h.building !== null || h.ruin;
       const places = layout(list.length, crowded && !hover);
+      if (!lanes || !lanes.has(list[0].id)) {
+        if (list.some(u => u.owner !== list[0].owner)) marks.push({ at: list[0], kind: 'fight' });
+        else if (list.some(u => u.wake === 2)) marks.push({ at: list[0], kind: 'brace' });
+      }
       list.forEach((u, i) => {
         alive.add(u.id);
         const f = this.figures.get(u.id) ?? this.figure(u, s, snap);
-        const cr = CREATURES[u.def], [px, pz, k] = places[i];
+        const stand = lanes?.get(u.id), cr = CREATURES[u.def], [lx, lz, lk] = stand ?? places[i], px = lx * 1.22, pz = lz * 1.22, k = lk * 1.14;
         f.scale = k * cr.size;
         f.lift = cr.crawls ? 0.04 : (0.25 + (cr.lift ?? 0) * 0.6) * (k / 0.5);
         f.hover = hover;
-        f.row = h.r + 5;
+        f.row = h.r;
         f.floor = c.y;
         const p = new THREE.Vector3(c.x + px, depthY(u.depth) + (hover ? 0.06 : 0.0), c.z + pz);
-        if (f.pos.distanceToSquared(p) > 0.4) f.yaw = Math.atan2(-(p.z - f.pos.z), p.x - f.pos.x);
+        if (stand) f.yaw = stand[3];
+        else if (f.pos.distanceToSquared(p) > 0.4) f.yaw = Math.atan2(-(p.z - f.pos.z), p.x - f.pos.x);
         f.pos.copy(p);
         f.base.scale.setScalar(k * 1.2);
         f.ring.scale.setScalar(k * 1.35);
+        f.base.material = f.ring.material = (u.wake ? this.spentMats : this.ownerMats)[u.owner];
         f.ring.visible = hover;
         f.base.visible = !hover;
         f.stem.visible = hover;
@@ -277,7 +328,38 @@ export class BoardView {
       });
     }
     for (const [id, f] of this.figures) if (!alive.has(id) && !f.gone) f.gone = 0.001;
+    this.badge(s, lanes ? [] : marks);
     this.applySlice();
+  }
+
+  /** During a battle, everyone stands in their lane: x, z, scale and facing. */
+  private lanes(s: State): Map<number, [number, number, number, number]> | null {
+    const b = s.battle;
+    if (!b || !b.clash || b.step === 'done') return null;
+    const out = new Map<number, [number, number, number, number]>(), front = b.sides[1].p === this.mine ? 1 : 0;
+    b.sides.forEach((side, k) => {
+      const z = k === front ? 1 : -1, yaw = z > 0 ? Math.PI / 2 : -Math.PI / 2, n = side.lanes.length;
+      side.lanes.forEach((ids, i) => {
+        const x = (i - (n - 1) / 2) * 0.62;
+        ids?.forEach((id, j) => out.set(id, ids.length === 1 ? [x, z * 0.27, 0.54, yaw] : [x + (j - (ids.length - 1) / 2) * 0.2, z * (0.24 + (j % 2) * 0.16), 0.36, yaw]));
+      });
+      const spare = s.units.filter(u => u.owner === side.p && u.hex === b.at.hex && u.depth === b.at.depth && !out.has(u.id));
+      spare.forEach((u, i) => out.set(u.id, [(i - (spare.length - 1) / 2) * Math.min(0.26, 1.1 / spare.length), z * 0.72, 0.3, yaw]));
+    });
+    // Anyone else in the space watches from the side.
+    s.units.filter(u => u.hex === b.at.hex && u.depth === b.at.depth && !out.has(u.id)).forEach((u, i) => out.set(u.id, [i % 2 ? 0.8 : -0.8, (Math.floor(i / 2) - 1) * 0.18, 0.26, 0]));
+    return out;
+  }
+  private badge(s: State, marks: { at: Space; kind: 'fight' | 'brace' }[]) {
+    this.badges.clear();
+    for (const m of marks) {
+      const x = new THREE.Sprite(sign(m.kind)), p = hexPos(s.hexes[m.at.hex]);
+      x.scale.setScalar(m.kind === 'fight' ? 0.6 : 0.44);
+      x.position.set(p.x, depthY(m.at.depth) + 1.05, p.z);
+      x.renderOrder = 5;
+      x.userData.row = s.hexes[m.at.hex].r;
+      this.badges.add(x);
+    }
   }
 
   private figure(u: Unit, s: State, snap: boolean): Figure {
@@ -292,7 +374,7 @@ export class BoardView {
     const pos = new THREE.Vector3(c.x, depthY(u.depth), c.z);
     mesh.position.copy(pos);
     mesh.scale.setScalar(snap ? 0.5 : 0.01);
-    const f: Figure = { mesh, base, ring, stem, tag: null, tagText: '', pos, yaw: Math.atan2(c.z, -c.x), scale: 0.5, lift: 0.25, floor: c.y, hover: false, bob: Math.random() * 6, gone: 0, flash: 0, row: h.r + 5, lunge: new THREE.Vector3() };
+    const f: Figure = { mesh, base, ring, stem, tag: null, tagText: '', pos, yaw: Math.atan2(c.z, -c.x), scale: 0.5, lift: 0.25, floor: c.y, hover: false, bob: Math.random() * 6, gone: 0, flash: 0, row: h.r, lunge: new THREE.Vector3() };
     mesh.rotation.y = f.yaw;
     this.scene.add(mesh, base, ring, stem);
     this.figures.set(u.id, f);
@@ -307,11 +389,11 @@ export class BoardView {
   private syncPieces(s: State) {
     const want = new Map<string, () => THREE.Mesh>();
     for (const h of s.hexes) {
-      const p = hexPos(h), row = this.rows[h.r + 5];
+      const p = hexPos(h), row = this.halves[h.r > 0 ? 1 : 0];
       const add = (key: string, geo: string, make: () => Sculpt, x: number, z: number, k: number, yaw = 0) => want.set(`${key}:${h.id}`, () => {
         const m = new THREE.Mesh(this.geo(geo, make), this.mat);
-        m.position.set(p.x + x, p.y, p.z + z);
-        m.scale.setScalar(k);
+        m.position.set(p.x + x * SIZE, p.y, p.z + z * SIZE);
+        m.scale.setScalar(k * 1.18);
         m.rotation.y = yaw;
         m.castShadow = m.receiveShadow = true;
         row.add(m);
@@ -353,7 +435,7 @@ export class BoardView {
         tag.position.set(0, 0.95, 0.1);
         g.add(tag);
       }
-      g.userData.row = h.r + 5;
+      g.userData.row = h.r;
       this.markers.add(g);
     }
     this.applySlice();
@@ -375,7 +457,7 @@ export class BoardView {
       const m = new THREE.Mesh(this.hexRing, new THREE.MeshBasicMaterial({ color: DEPTH_COLORS[depth], transparent: true, opacity: h.tier === depth ? 0.9 : 0.4, depthWrite: false, side: THREE.DoubleSide, fog: false }));
       const p = hexPos(h);
       m.position.set(p.x, depthY(depth) + 0.04, p.z);
-      m.userData.row = h.r + 5;
+      m.userData.row = h.r;
       this.layer.add(m);
     }
     this.applySlice();
@@ -385,28 +467,44 @@ export class BoardView {
 
   view(kind: 'home' | 'top' | 'side', now = false) {
     this.slice = kind === 'side';
-    const v = kind === 'top' ? [[0, 23.5, 0.4], [0, -1.6, 0]] : kind === 'side' ? [[0, 0.6, 18.5], [0, -1.7, 0]] : [[0, 15.6, 13.6], [0, -1.9, 0.6]];
+    const v = kind === 'top' ? [[0, 62, 0.8], [0, -1.6, 0]] : kind === 'side' ? [[0, 5, 37], [0, -3, 0]] : [[0, 41, 36], [0, -1.9, 1.2]];
     const look = new THREE.Vector3(...(v[1] as [number, number, number]));
     this.goal = { look, pos: new THREE.Vector3(...(v[0] as [number, number, number])).sub(look).multiplyScalar(this.fit).add(look) };
     if (now) { this.camera.position.copy(this.goal.pos); this.controls.target.copy(this.goal.look); this.goal = null; this.controls.update(); }
     this.applySlice();
   }
+  private kept: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
+  /** Lean in to watch something, and go back to the same view afterwards. */
+  lean(sp: Space, near: number) {
+    if (this.slice) return;
+    this.kept ??= { pos: (this.goal?.pos ?? this.camera.position).clone(), look: (this.goal?.look ?? this.controls.target).clone() };
+    this.focus(sp.hex, near, false, sp.depth);
+  }
+  leanBack() { if (this.kept && !this.slice) this.goal = this.kept; this.kept = null; }
   get sliced() { return this.slice; }
-  focus(hex: number) {
+  /** Bring a hex to the middle of the screen, close enough to read the units there. */
+  focus(hex: number, near = 24, now = false, depth = this.s?.hexes[hex].tier ?? 1) {
     if (!this.s || this.slice) return;
-    const p = hexPos(this.s.hexes[hex]), off = this.camera.position.clone().sub(this.controls.target);
-    const look = p.clone().lerp(new THREE.Vector3(0, -1.9, 1), 0.45);
-    if (off.length() > 15 * this.fit) off.setLength(15 * this.fit);
+    const p = hexPos(this.s.hexes[hex]).setY(depthY(depth)), off = this.camera.position.clone().sub(this.controls.target);
+    const look = near < 16 ? p : p.clone().lerp(new THREE.Vector3(0, -1.9, 1), 0.12);
+    off.setLength(Math.min(off.length(), near * this.fit));
     this.goal = { look, pos: look.clone().add(off) };
+    if (now) { this.camera.position.copy(this.goal.pos); this.controls.target.copy(look); this.goal = null; this.controls.update(); }
+  }
+  /** Is this hex comfortably on screen and close enough to follow? */
+  sees(hex: number): boolean {
+    if (!this.s) return true;
+    const a = this.screen({ hex, depth: 1 }), r = this.renderer.domElement.getBoundingClientRect(), i = this.inset, m = 60;
+    return a.x > r.left + i.left + m && a.x < r.right - i.right - m && a.y > r.top + i.top + m && a.y < r.bottom - i.bottom - m;
   }
   /** Side view hides the front half, so the steps of the seafloor show in profile. */
   private applySlice() {
-    this.rows.forEach((g, i) => { g.visible = !this.slice || i <= 5; });
-    for (const g of [...this.markers.children, ...this.layer.children]) g.visible = !this.slice || g.userData.row <= 5;
+    if (this.halves[1]) this.halves[1].visible = !this.slice;
+    for (const g of [...this.markers.children, ...this.layer.children, ...this.badges.children]) g.visible = !this.slice || g.userData.row <= 0;
   }
 
   screen(sp: Space): { x: number; y: number } {
-    const h = this.s!.hexes[sp.hex], p = new THREE.Vector3(h.x * W, depthY(sp.depth) + 0.5, h.r * 1.5).project(this.camera), r = this.renderer.domElement.getBoundingClientRect();
+    const h = this.s!.hexes[sp.hex], p = new THREE.Vector3(h.x * W, depthY(sp.depth) + 0.5, h.r * ROW).project(this.camera), r = this.renderer.domElement.getBoundingClientRect();
     return { x: r.left + (p.x * 0.5 + 0.5) * r.width, y: r.top + (-p.y * 0.5 + 0.5) * r.height };
   }
 
@@ -417,12 +515,12 @@ export class BoardView {
     this.ray.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1), this.camera);
     const discs = this.markers.children.filter(g => g.visible).map(g => g.children[1]);
     const m = this.ray.intersectObjects(discs, false)[0];
-    const ground = this.ray.intersectObjects(this.terrain.filter((_, i) => this.rows[i].visible), false)[0];
+    const ground = this.ray.intersectObjects(this.terrain.filter((_, i) => this.halves[i].visible), false)[0];
     // Cheap unit test: nearest figure center to the ray.
     let unit: number | null = null, best = 0.34, away = Infinity;
     const q = new THREE.Vector3();
     for (const [id, f] of this.figures) {
-      if (f.gone || (this.slice && f.row > 5)) continue;
+      if (f.gone || (this.slice && f.row > 0)) continue;
       q.copy(f.mesh.position);
       const d = this.ray.ray.distanceToPoint(q), t = q.distanceTo(this.camera.position);
       if (d < best * Math.max(0.6, f.scale / 0.5) && t < away + 0.6 && (!ground || t < ground.distance + 0.8)) { best = d; unit = id; away = t; }
@@ -441,7 +539,7 @@ export class BoardView {
     if (!this.s) return;
     const h = this.s.hexes[sp.hex], p = new Float32Array(n * 3), v = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
-      p[i * 3] = h.x * W; p[i * 3 + 1] = depthY(sp.depth) + 0.3; p[i * 3 + 2] = h.r * 1.5;
+      p[i * 3] = h.x * W; p[i * 3 + 1] = depthY(sp.depth) + 0.3; p[i * 3 + 2] = h.r * ROW;
       const a = Math.random() * 6.28, k = 0.5 + Math.random() * 1.4;
       v[i * 3] = Math.cos(a) * k; v[i * 3 + 1] = 0.5 + Math.random() * 1.8; v[i * 3 + 2] = Math.sin(a) * k;
     }
@@ -459,12 +557,9 @@ export class BoardView {
     if (e.t === 'remove') this.burst(e.at, FACTIONS[this.s.players[e.owner].faction].accent, 30);
     if (e.t === 'spawn') { const u = this.s.units.find(x => x.id === e.unit); if (u) this.burst(u, '#e9fbff', 12); }
     if (e.t === 'piece') this.burst({ hex: e.hex, depth: this.s.hexes[e.hex].tier }, e.gone ? '#ffb0a0' : '#fff0b0', 24);
-    if (e.t === 'battle') {
-      const at = e.report.at, c = hexPos(this.s.hexes[at.hex]);
-      for (const u of this.s.units) if (u.hex === at.hex && Math.abs(u.depth - at.depth) <= 1 && (u.owner === e.report.att.p || u.owner === e.report.def.p)) {
-        const f = this.figures.get(u.id);
-        if (f) f.lunge.set(c.x - f.pos.x, 0.2, c.z - f.pos.z).multiplyScalar(0.8);
-      }
+    if (e.t === 'strike') for (const x of e.hits) {
+      const to = this.figures.get(x.target);
+      for (const id of x.units) { const f = this.figures.get(id); if (f && to) f.lunge.copy(to.pos).sub(f.pos).multiplyScalar(0.75).setY(0.12); }
     }
   }
 
@@ -486,8 +581,9 @@ export class BoardView {
       if (this.camera.position.distanceTo(this.goal.pos) < 0.02) this.goal = null;
     }
     this.controls.update();
+    this.aimSun();
     for (const [id, f] of this.figures) {
-      const vis = !this.slice || f.row <= 5, sel = this.selected.has(id);
+      const vis = !this.slice || f.row <= 0, sel = this.selected.has(id);
       if (f.gone) {
         f.gone += dt * 1.6;
         f.mesh.scale.setScalar(Math.max(0.001, f.scale * (1 - f.gone)));
@@ -583,30 +679,48 @@ function badge(text: string, color: string) {
   s.renderOrder = 6;
   return s;
 }
+const SIGNS = { fight: ['#ff9aa0', 'M4 3c5 2 7 4 8 7 1-3 3-5 8-7-1 4-2 6-4.500 8L21 17l-3 3-6-6-6 6-3-3 5.500-6C6 9 5 7 4 3z'], brace: ['#ffd65a', 'M12 2 20 5v7c0 5-3.500 8-8 10-4.500-2-8-5-8-10V5z'] } as const;
+const signs = new Map<string, THREE.SpriteMaterial>();
+function sign(kind: keyof typeof SIGNS) {
+  let m = signs.get(kind);
+  if (m) return m;
+  const c = document.createElement('canvas'), [color, path] = SIGNS[kind];
+  c.width = c.height = 96;
+  const x = c.getContext('2d')!;
+  x.fillStyle = 'rgba(8,20,34,.88)'; x.beginPath(); x.arc(48, 48, 44, 0, 7); x.fill();
+  x.strokeStyle = color; x.lineWidth = 4; x.stroke();
+  x.translate(18, 18); x.scale(2.5, 2.5); x.fillStyle = color; x.fill(new Path2D(path));
+  m = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true, fog: false });
+  signs.set(kind, m);
+  return m;
+}
 function marker(color: string): Sculpt {
   return new Sculpt().rod(0.018, 0.018, 0.75, '#cbb98f', { at: [0, 0.37, 0] }).plate([[0, 0], [0.34, 0.06], [0.24, 0.13], [0.34, 0.22], [0, 0.26]], color, { at: [0.01, 0.46, 0], glow: 0.35, thick: 0.02, sway: (x) => x * 0 + 0.01 });
 }
 
-/** Six-sided columns with beveled tops, one mesh per row. */
-function terrainGeometry(hexes: Hex[]): THREE.BufferGeometry {
+/** Six-sided columns with beveled tops. Walls stop at the next step down, except where they can be seen from outside. */
+function terrainGeometry(hexes: Hex[], all: Hex[]): THREE.BufferGeometry {
   const pos: number[] = [], col: number[] = [], id: number[] = [], loc: number[] = [], tier: number[] = [];
-  const c = new THREE.Color(), rock = new THREE.Color();
+  const c = new THREE.Color(), rock = new THREE.Color(), deep = new THREE.Color('#1f2f4c');
   hexes.forEach((h, i) => {
-    const p = hexPos(h), bottom = -6.4, top = p.y;
-    const corner = (k: number, r: number, y: number): [number, number, number] => { const a = (k * 60 + 30) * Math.PI / 180; return [p.x + Math.cos(a) * r, y, p.z + Math.sin(a) * r]; };
-    const push = (v: [number, number, number], color: THREE.Color) => { pos.push(...v); col.push(color.r, color.g, color.b); id.push(i); loc.push(v[0] - p.x, v[2] - p.z); tier.push(h.ruin ? 3.5 : h.tier); };
+    const p = hexPos(h), top = p.y;
+    const corner = (k: number, r: number, y: number): [number, number, number] => { const a = (k * 60 + 30) * Math.PI / 180; return [p.x + Math.cos(a) * r * SIZE, y, p.z + Math.sin(a) * r * SIZE]; };
+    const push = (v: [number, number, number], color: THREE.Color) => { pos.push(...v); col.push(color.r, color.g, color.b); id.push(i); loc.push((v[0] - p.x) / SIZE, (v[2] - p.z) / SIZE); tier.push(h.ruin ? 3.5 : h.tier); };
     const tri = (a: any, b: any, d: any, color: THREE.Color) => { push(a, color); push(b, color); push(d, color); };
     c.set(h.ruin ? '#cbb68c' : FLOOR_COLORS[h.tier]);
+    const edge = c.clone().multiplyScalar(0.72);
     for (let k = 0; k < 6; k++) {
-      tri([p.x, top, p.z], corner(k + 1, 0.93, top), corner(k, 0.93, top), c);
-      const edge = c.clone().multiplyScalar(0.72);
-      tri(corner(k, 0.93, top), corner(k + 1, 0.93, top), corner(k, 1, top - 0.07), edge);
-      tri(corner(k + 1, 0.93, top), corner(k + 1, 1, top - 0.07), corner(k, 1, top - 0.07), edge);
+      tri([p.x, top, p.z], corner(k + 1, 0.94, top), corner(k, 0.94, top), c);
+      tri(corner(k, 0.94, top), corner(k + 1, 0.94, top), corner(k, 1, top - 0.08), edge);
+      tri(corner(k + 1, 0.94, top), corner(k + 1, 1, top - 0.08), corner(k, 1, top - 0.08), edge);
+      const a = (k * 60 + 60) * Math.PI / 180;
+      const next = h.nbrs.map(n => all[n]).find(n => Math.hypot((n.x - h.x) * W - Math.cos(a) * W, (n.r - h.r) * ROW - Math.sin(a) * W) < 0.1);
+      const bottom = !next ? BED : h.r === 0 && next.r > 0 ? BED : next.tier > h.tier ? depthY(next.tier) - 0.1 : top - 0.2;
       // Rock walls in layers
-      const n = Math.ceil((top - bottom) / 0.5);
+      const n = Math.ceil((top - bottom) / 0.6);
       for (let q = 0; q < n; q++) {
-        const y0 = top - 0.07 - q * 0.5, y1 = Math.max(bottom, y0 - 0.5), d = Math.min(1, Math.max(0, -y0 / 5));
-        rock.set(q === 0 ? FLOOR_COLORS[h.tier] : q % 2 ? '#7c7a78' : '#8a8378').lerp(new THREE.Color('#1f2f4c'), 0.25 + d * 0.6);
+        const y0 = top - 0.08 - q * 0.6, y1 = Math.max(bottom, y0 - 0.6), d = Math.min(1, Math.max(0, -y0 / 6));
+        rock.set(q === 0 ? FLOOR_COLORS[h.tier] : q % 2 ? '#7c7a78' : '#8a8378').lerp(deep, 0.25 + d * 0.6);
         tri(corner(k, 1, y0), corner(k + 1, 1, y0), corner(k, 1, y1), rock);
         tri(corner(k + 1, 1, y0), corner(k + 1, 1, y1), corner(k, 1, y1), rock);
       }
@@ -618,6 +732,32 @@ function terrainGeometry(hexes: Hex[]): THREE.BufferGeometry {
   g.setAttribute('aHex', new THREE.Float32BufferAttribute(id, 1));
   g.setAttribute('aLoc', new THREE.Float32BufferAttribute(loc, 2));
   g.setAttribute('aTier', new THREE.Float32BufferAttribute(tier, 1));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** The round lip of the bowl: it rises out of the outermost tiles and falls away to the seabed. */
+function rimGeometry(front: boolean): THREE.BufferGeometry {
+  const lap = 0.066, profile: [number, number, string][] = [
+    [RIM - 3.2, -0.5, '#cdb988'], [RIM - 1.3, -0.12, '#dcc794'], [RIM - 0.2, 0.3, '#cdb184'], [RIM + 0.55, 0.42, '#b59a78'], [RIM + 1.25, 0.1, '#8d8074'],
+    [RIM + 1.9, -1.5, '#666a70'], [RIM + 2.7, -4, '#41526a'], [RIM + 4.2, BED - 0.05, '#223d56'],
+  ];
+  const [from, span] = front ? [lap, Math.PI - 2 * lap] : [Math.PI - lap, Math.PI + 2 * lap], n = 72;
+  const pos: number[] = [], col: number[] = [], idx: number[] = [], c = new THREE.Color();
+  for (let i = 0; i <= n; i++) {
+    const a = from + span * i / n, wave = Math.sin(a * 9) * 0.5 + Math.sin(a * 23 + 1) * 0.3 + Math.sin(a * 41 + 2) * 0.2;
+    profile.forEach(([r, y, color], j) => {
+      const k = j < 2 || j === profile.length - 1 ? 0 : 1;
+      pos.push(Math.cos(a) * (r + wave * 0.3 * k), y + wave * 0.13 * k, Math.sin(a) * (r + wave * 0.3 * k));
+      c.set(color).multiplyScalar(1 + wave * 0.09);
+      col.push(c.r, c.g, c.b);
+      if (i < n && j < profile.length - 1) { const q = i * profile.length + j, w = profile.length; idx.push(q, q + 1, q + w, q + 1, q + w + 1, q + w); }
+    });
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
   g.computeVertexNormals();
   return g;
 }
@@ -643,7 +783,7 @@ function terrainMaterial(time: { value: number }) {
         if (vTier > 3.4 && vTier < 3.6) { vec2 b = vec2(vLoc.x*2.6 + step(0.5,fract(vLoc.y*1.6))*0.5, vLoc.y*3.2); vec2 e = min(fract(b),1.0-fract(b)); diffuseColor.rgb *= mix(0.6,1.0, smoothstep(0.02,0.07,min(e.x,e.y))) * (0.9+0.2*h21(floor(b))); }
       } else diffuseColor.rgb *= 0.75 + 0.5*noise(vec2(vW.x+vW.z, vW.y*3.0)*2.4);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      float up = smoothstep(0.5, 0.95, vUp), lightIn = clamp(1.0 + vW.y/3.3, 0.0, 1.0);
+      float up = smoothstep(0.5, 0.95, vUp), lightIn = clamp(1.0 + vW.y/4.2, 0.0, 1.0);
       totalEmissiveRadiance += up * lightIn * vec3(0.55,0.95,0.9) * caustic(vW.xz*1.5, uTime*0.8) * 0.34;
       if (vTier > 4.5 && vUp > 0.9) { float k = abs(noise(vW.xz*2.6+3.0)-0.5); totalEmissiveRadiance += vec3(0.7,0.16,0.95)*smoothstep(0.035,0.0,k)*(0.5+0.3*sin(uTime*1.3+vW.x*2.0)); }
       if (vTier > 3.9 && vTier < 4.5 && vUp > 0.9) { float k = step(0.985, h21(floor(vW.xz*14.0))); totalEmissiveRadiance += vec3(0.25,0.75,1.0)*k*(0.5+0.5*sin(uTime*2.0+vW.x*9.0+vW.z*7.0)); }`);

@@ -22,7 +22,7 @@ if (process.env.FROM) {
     let cut = null;
     g.onEvent = (e, s) => { if (e.t === 'phase' && e.phase === 'develop' && s.round === round) { cut = g.answers.length; g.stopped = true; } };
     await g.run().catch(() => {});
-    localStorage.setItem('soc.game', JSON.stringify({ v: 1, level: 'calm', clock: true, rules: 'designed', seed: 77, answers: g.answers.slice(0, cut), breath: [], round, seats }));
+    localStorage.setItem('soc.game', JSON.stringify({ v: 2, level: 'rough', rules: 'tuned', seed: 77, answers: g.answers.slice(0, cut), round, seats }));
   }, [+process.env.FROM, +(process.env.SEAT ?? 0)]);
   await p.reload();
   await p.waitForSelector('text=Continue');
@@ -41,14 +41,13 @@ while (Date.now() - t0 < +secs * 1000) {
   const s = await p.evaluate(() => {
     if (document.querySelector('.modal')) return { key: 'modal' };
     if (document.querySelector('.curtain')) return { key: 'curtain' };
-    if (document.querySelector('.duel .big')) return { key: 'dice' };
     const e = document.querySelector('.panel');
-    return { key: e.classList.contains('idle') ? '' : e.dataset.key, round: app.game?.s.round };
+    return { key: e.classList.contains('idle') || !e.querySelector('button') ? '' : e.dataset.key, round: app.game?.s.round };
   });
   if (!s.key) { await p.waitForTimeout(40); continue; }
   const c = (seen.get(s.key) ?? 0) + 1;
   seen.set(s.key, c);
-  if (c <= (s.key === 'develop' || s.key === 'move' ? 2 : 1)) {
+  if (c <= (['develop', 'command', 'move', 'place', 'spend'].includes(s.key) ? 3 : 1)) {
     await p.evaluate(() => { for (let i = 0; i < 20; i++) app.board.step(0.05); app.board.renderer.render(app.board.scene, app.board.camera); });
     await p.waitForTimeout(500);
     await shot(`${String(n++).padStart(2, '0')}-${s.key.replace(':', '-')}`);
@@ -59,21 +58,27 @@ while (Date.now() - t0 < +secs * 1000) {
     const hit = e => { e?.click(); return !!e; };
     if (key === 'modal') return 'stop';
     if (key === 'curtain') return hit(q('.curtain .big')[0]);
-    if (key === 'dice') return hit(q('.duel .big')[0]);
     if (key === 'develop') {
-      const main = q('.detail .big')[0];
+      const call = q('.panel .call')[0], main = q('.detail .big')[0];
+      if (call) return hit(call);
       if (main) return hit(main);
       window.tries = (window.tries ?? 0) + 1;
       const others = q('.panel .step, .panel .mini, .panel-body .list > .row');
       if (window.tries % 9) return hit(others[window.tries % 9]) || hit(q('.panel-foot .big')[0]);
       return hit(q('.panel-foot .big')[0]);
     }
-    if (key === 'plan') { hit(q('.panel-foot button')[0]); return hit(q('.panel-foot .big')[0]); }
+    const any = list => hit(list[Math.floor(Math.random() * list.length)]);
+    if (key === 'command') return any(q('.panel-body .row')) || hit(q('.panel-foot button')[0]);
+    if (key === 'place') return any(q('.lane.hot')) || hit(q('.panel-foot button').at(-1));
+    if (key === 'spend') { if (Math.random() < 0.3) return hit(q('.panel-foot .big')[0]); return any(q('.lane.hot')) || any(q('.panel-body .depths button')) || any(q('.panel-body .row')); }
+    if (key === 'pledge') { any(q('.stepper button')); hit(q('.panel-foot button')[0]); return hit(q('.panel-foot .big')[0]); }
+    if (key === 'attack') return hit(q('.panel-body .big')[0]);
+    if (key === 'pick:flank') return any(q('.lane.hot'));
     if (key === 'move') {
       const list = app.board.markers.children, row = q('.panel-body .row');
       if (row.length) return hit(row[Math.floor(Math.random() * row.length)]);
-      if (list.length) { app.board.onPick(list[Math.floor(Math.random() * list.length)].children[1].userData.space, null); return true; }
-      return hit(q('.chip')[0]) || hit(q('.panel-foot button').at(-1));
+      if (list.length && Math.random() < 0.85) { app.board.onPick(list[Math.floor(Math.random() * list.length)].children[1].userData.space, null); return true; }
+      return any(q('.panel-body .list .row')) || hit(q('.chip')[0]) || hit(q('.panel-foot button').at(-1));
     }
     if (key === 'free') return Math.random() < 0.6 ? hit(q('.panel-body .row')[0]) : hit(q('.panel-foot .big')[0]);
     return hit(q('.panel-foot .big')[0]) || hit(q('.panel-body .row, .panel-body .lift')[0]) || hit(q('.panel-foot button')[0]);

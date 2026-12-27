@@ -1,13 +1,18 @@
 import type { Hex } from './types';
 
 /**
- * The 74-hex board. Rows run from -5 to 5; x is measured in hex widths, so
- * odd rows sit on half steps. Depth comes from the distance to a 4-hex core.
+ * The 284-hex board: a round bowl. Rows run from -10 to 10; x is measured in
+ * hex widths, so odd rows sit on half steps. Depth comes from the straight-line
+ * distance to the center, and every ring around the Abyss is at least 2 hexes
+ * thick. RINGS holds 4 times the squared radius where each tier ends, from the
+ * Abyss outward.
  */
-const CORE: [number, number][] = [[0.5, 0], [-0.5, 0], [0, 1], [0, -1]];
+const RINGS = [3, 31, 91, 183, 309];
+export const ROWS = 10;
 
 /** Starting tile of each corner, in clockwise seating order. */
-export const CORNERS: [number, number][] = [[-3, -3], [3, -3], [3, 3], [-3, 3]];
+export const CORNERS: [number, number][] = [[-5.5, -6], [5.5, -6], [5.5, 6], [-5.5, 6]];
+const RUINS: [number, number][] = [[-4.5, 0], [4.5, 0], [0, -5], [0, 5]];
 
 export function hexDist(ax: number, ar: number, bx: number, br: number): number {
   const dr = Math.abs(ar - br);
@@ -16,19 +21,16 @@ export function hexDist(ax: number, ar: number, bx: number, br: number): number 
 
 export function buildMap(): Hex[] {
   const hexes: Hex[] = [];
-  for (let r = -5; r <= 5; r++) {
-    for (let i = -9; i <= 9; i++) {
+  const is = (list: [number, number][], x: number, r: number) => list.findIndex(([a, b]) => a === x && b === r);
+  for (let r = -ROWS; r <= ROWS; r++) {
+    for (let i = -2 * ROWS; i <= 2 * ROWS; i++) {
       if (Math.abs(i + r) % 2 !== 1) continue;
-      const x = i / 2;
-      const d = Math.min(...CORE.map(([a, b]) => hexDist(x, r, a, b)));
-      if (d > 4) continue;
-      if (Math.abs(r) === 5 && Math.abs(x) === 2) continue;
-      if (r === 0 && Math.abs(x) === 4.5) continue;
-      const tier = d === 4 && (x === 0 || Math.abs(r) === 1) ? 2 : 5 - d;
-      const start = CORNERS.findIndex(([a, b]) => a === x && b === r);
+      const ring = RINGS.findIndex(q => i * i + 3 * r * r <= q);
+      if (ring < 0) continue;
+      const x = i / 2, start = is(CORNERS, x, r);
       hexes.push({
-        id: hexes.length, x, r, tier,
-        ruin: d === 2 && (r === 0 || x === 0),
+        id: hexes.length, x, r, tier: 5 - ring,
+        ruin: is(RUINS, x, r) >= 0,
         start: start < 0 ? null : start,
         nbrs: [], building: null, coral: false, anemone: false, cache: null, mark: null, stung: 0,
       });

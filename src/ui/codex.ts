@@ -1,4 +1,4 @@
-import { FACTIONS, FACTION_IDS, RELICS, RULES, STEPS, cardsOf, stepUnit, unitsOf, unlockCost } from '../engine/data';
+import { FACTIONS, FACTION_IDS, RELICS, RULES, STEPS, cardsOf, roleOf, stepUnit, unitsOf, unlockCost } from '../engine/data';
 import { TIER_NAMES } from '../engine/map';
 import * as R from '../engine/rules';
 import type { FactionId, State } from '../engine/types';
@@ -6,7 +6,7 @@ import { CREATURES } from '../view/creatures';
 import { Turntable } from '../view/portrait';
 import { BUILDINGS, LEADERS } from '../view/props';
 import { art } from './art';
-import { cardView, rangeText, relicView, stats, tint, unitView } from './cards';
+import { cardView, rangeText, relicView, roleTag, stats, tint, unitView } from './cards';
 import { fill, h } from './dom';
 import { price } from './icons';
 import { modal, tabs } from './modal';
@@ -24,11 +24,11 @@ export function openCodex(first: FactionId = 'tidepool') {
     const items = [
       { id: f, name: d.leader, pic: () => art('leader', f, 120, 88), make: LEADERS[f], about: () => [h('h3', null, d.leader), h('p.sub', null, cap(d.title)), h('p', null, d.lore), h('p', null, `Leads the ${d.name.replace(/^The /, '')} from off the board. ${d.style}.`), d.abilities().map(a => h('p', null, h('b', null, `${a.name}. `), a.text))] },
       ...unitsOf(f).map(u => ({ id: u.id, name: u.name, pic: () => art('unit', u.id, 120, 88), make: CREATURES[u.id].make, about: () => [
-        h('h3', null, u.name), h('p.sub', null, cap(u.creature)), h('div.statline', null, stats(u.id), h('span', null, rangeText(u.id))),
+        h('h3', null, u.name), h('p.sub', null, cap(u.creature)), h('div.statline', null, stats(u.id), h('span', null, rangeText(u.id))), h('p', null, roleTag(u.id), '. ', roleOf(u.id).text),
         u.bonus ? h('p', null, u.bonus) : null, u.penalty ? h('p.minus', null, u.penalty) : null,
         h('p', null, `Home tier: ${TIER_NAMES[u.home]}.${u.native ? ' Native to Twilight, so it ignores the Darkness.' : ''}`),
         u.shop ? h('p.dim', null, 'Bought from the faction shop. Only one can be on the board.') : h('p.dim', null, u.step ? `Unlocked at step ${u.step}. Up to ${u.cap} on the board.` : `Your starting unit. Up to ${u.cap} on the board, free to recruit.`)] })),
-      { id: 'building', name: d.building, pic: () => art('building', f, 120, 88), make: BUILDINGS[f], about: () => [h('h3', null, d.building), h('p.sub', null, `Building of the ${d.name.replace(/^The /, '')}`), h('p', null, 'Recruits arrive here. Each one after the first lets you loot one more tile, up to 5.')] },
+      { id: 'building', name: d.building, pic: () => art('building', f, 120, 88), make: BUILDINGS[f], about: () => [h('h3', null, d.building), h('p.sub', null, `Building of the ${d.name.replace(/^The /, '')}`), h('p', null, `Recruits arrive here. Each one after the first lets you loot one more tile, up to ${RULES.lootMax}.`)] },
     ];
     const strip = h('div.strip');
     const show = (i: number) => {

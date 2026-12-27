@@ -1,25 +1,33 @@
-import { FACTIONS, LOOT, ORDER_NAMES, RES, RES_NAMES, RULES, UNITS } from '../engine/data';
+import { FACTIONS, LOOT, RES, RES_NAMES, RULES, UNITS, roleOf } from '../engine/data';
 import { TIER_NAMES, TIER_SHORT } from '../engine/map';
 import * as R from '../engine/rules';
-import type { BattleReport, Phase, Space, State } from '../engine/types';
+import type { Battle, Phase, Space, State, Unit } from '../engine/types';
 import { DEPTH_COLORS, type BoardView } from '../view/board';
 import { art } from './art';
-import { tint } from './cards';
+import { stats, tint } from './cards';
 import { fill, h, store, wait } from './dom';
 import { icon } from './icons';
+import { laneBoard } from './lanes';
 import { play } from './sound';
 
-const PHASES: [Phase, string][] = [['tide', 'Tide'], ['develop', 'Develop'], ['plan', 'Plan'], ['resolve', 'Resolve'], ['end', 'End']];
+const PHASES: [Phase, string][] = [['tide', 'Tide'], ['develop', 'Develop'], ['maneuver', 'Maneuver'], ['standoff', 'Standoff'], ['end', 'End']];
 export const PACE = { slow: 1.6, normal: 1, fast: 0.35 } as const;
 export type Pace = keyof typeof PACE;
 
 export const TIER_RULES = ['',
-  'Nursery: once per round, a Recruit places 1 extra Starter unit at one of your buildings here.',
-  'Reef Market: hold one to swap 2 resources for 1 and to buy a second shop card in Develop.',
-  'Current: once per round, slide units at this depth to the next hex for free. No buildings here.',
-  'Darkness: units not native to Twilight get -1 Attack each.',
+  `Nursery: your free Recruit places 1 extra Starter unit at one of your buildings here. Battles on these tiles have ${RULES.crampedLanes} lanes instead of ${RULES.lanes}.`,
+  `Reef Market: hold one to trade ${RULES.marketRate} resources for 1 instead of ${RULES.swapRate}, and to buy a second shop card. Cover: the defender on a reef tile gets +1 Defense in one lane.`,
+  'Current: once per round, right before or after a Command, slide units at this depth to the next hex for free, even spent ones. No buildings here.',
+  `Darkness: units not native to Twilight get -1 Attack each. These tiles count ${RULES.dominionTwilight} toward Dominion.`,
   'Crushing pressure: only units with the Abyss in their range can enter.',
 ];
+
+/** One line for each kind of unit in a group, with its numbers as they are in this spot. */
+export const roster = (s: State, us: Unit[]) => [...new Set(us.map(u => u.def))].map(d => {
+  const n = us.filter(u => u.def === d), lost = n.reduce((k, u) => k + UNITS[d].hp - u.hp, 0);
+  return h('div.army-line', null, h('span.grow', null, n.length > 1 ? `${n.length} ` : '', UNITS[d].name, lost ? h('em', null, ` ${lost} damage`) : null),
+    stats(d, { atk: R.unitAttack(s, n[0]), def: R.unitDefense(s, n[0]), hp: UNITS[d].hp }), h('span', { title: 'Speed' }, icon('speed'), roleOf(d).speed));
+});
 
 export const placeName = (s: State, sp: Space) => {
   const x = s.hexes[sp.hex];
@@ -103,10 +111,10 @@ export class Hud {
           p.relics.length ? h('span', { title: 'Relics' }, icon('relic'), p.relics.length) : null,
           p.hand.length ? h('span', { title: 'Tactics in hand' }, icon('card'), p.hand.length) : null,
           p.faction === 'lantern' ? h('span', { title: 'Glow' }, icon('glow'), `${p.glow}/${R.glowGoal(s, p.i)}`) : null),
-        s.phase === 'resolve' || (s.phase === 'plan' && p.orders.length) ? h('div.slots', null, [0, 1, 2].map(i => {
-          const o = p.orders[i], open = s.phase === 'resolve' && i <= s.slot;
-          return h('span', { class: `${open && i === s.slot ? 'now' : ''} ${o ? '' : 'none'}`, title: open || mine ? (o ? ORDER_NAMES[o.kind] : 'No order') : 'Facedown' }, open || mine ? (o ? icon(o.kind) : null) : icon('back'));
-        })) : null);
+        s.phase === 'maneuver' || s.phase === 'standoff' ? h('div.commands', null,
+          Array.from({ length: Math.max(p.commands, RULES.commands) }, (_, i) => h('i', { class: i < p.commands ? 'on' : '' })),
+          h('small', null, p.commands ? `${p.commands} ${p.passed ? 'kept' : 'left'}` : p.passed ? 'Finished' : 'None left'),
+          s.tide === p.i ? h('span', { title: 'Tide marker: chooses the order battles are settled in' }, icon('tide')) : null) : null);
       row.el.classList.toggle('lead', p.authority > 0 && p.authority === Math.max(...s.players.map(x => x.authority)));
     }
     for (; this.seen < s.log.length; this.seen++) this.say(s.log[this.seen].text, s.log[this.seen].p);
@@ -144,7 +152,9 @@ export class Hud {
     }, k))) });
     this.panelEl.classList.add('idle');
   }
-  rest(ms: number) { return wait(ms * PACE[this.pace]); }
+  rest(ms: number) { return wait(ms * PACE[this.pace] * (this.hurry ? 0.35 : 1)); }
+  /** Computer turns speed up while no rivals are close to each other. */
+  hurry = false;
 
   // ------------------------------------------------------------ moments
 
@@ -166,39 +176,22 @@ export class Hud {
     this.show.replaceChildren();
   }
 
-  /** Dice for one battle. Waits for a click when a person at this table is involved. */
-  async battle(s: State, r: BattleReport, hold: boolean) {
-    const side = (x: BattleReport['att'], role: string) => {
-      const f = s.players[x.p].faction, names = new Map<string, number>();
-      for (const u of x.units) names.set(u, (names.get(u) ?? 0) + 1);
-      const die = h('div.die', { class: 'rolling' }, '?'), total = h('div.total', null, ' ');
-      const el = h('div.side', { style: tint(f) },
-        h('div.role', null, role), h('h3', null, FACTIONS[f].name),
-        h('div.army', null, [...names].map(([u, n]) => h('span', { title: UNITS[u].name }, art('unit', u, 120, 88), n > 1 ? h('b', null, `×${n}`) : null))),
-        h('div.sum', null, die, h('span', null, `+${x.bonus}`), x.extra ? h('span', { title: 'Relic die' }, `+${x.extra}`) : null), total,
-        h('div.notes', null, x.notes.join(', ') || ' '));
-      return { el, die, total, x };
-    };
-    const a = side(r.att, r.ambush ? 'Ambush' : 'Attack'), d = side(r.def, 'Defense');
-    const out = h('div.outcome', null, ' '), box = h('div.duel', null, h('div.where', null, placeName(s, r.at)), h('div.sides', null, a.el, h('div.versus', null, icon('battle')), d.el), out);
-    const cover = h('div.cover.soft', null, box);
-    this.root.append(cover);
-    try {
-      play.dice();
-      for (let i = 0; i < 6; i++) { a.die.textContent = `${1 + (i * 2) % 3}`; d.die.textContent = `${1 + (i + 1) % 3}`; await this.rest(80); }
-      for (const x of [a, d]) { x.die.textContent = `${x.x.die}`; x.die.classList.remove('rolling'); x.total.textContent = `${x.x.total}`; }
-      play.hit();
-      const w = r.winner === null ? null : r.winner === r.att.p ? a : d;
-      w?.el.classList.add('won');
-      const hits = (n: number) => `${n} damage`;
-      out.textContent = `${r.winner === null ? 'A tie.' : `${FACTIONS[s.players[r.winner].faction].name} wins.`} The attacker deals ${hits(r.dealtByAtt)}, the defender deals ${hits(r.dealtByDef)}.`;
-      if (hold) await new Promise<void>(done => {
-        const b = h('button.big', { onclick: () => done() }, 'Continue');
-        box.append(b);
-        b.focus();
-      });
-      else await this.rest(1700);
-    } finally { cover.remove(); }
+  /** A battle seen from the side: the lanes, with whoever sits at this screen at the bottom. */
+  watch(s: State, b: Battle, me: 0 | 1, note: string, hits?: Map<string, number>) {
+    const [x, y] = b.sides.map(q => FACTIONS[s.players[q.p].faction].name);
+    this.panel({ title: `${x} attacks ${y}`, note: b.clash ? `${placeName(s, b.at)}. Clash ${b.clash} of ${b.clashes}.` : `${placeName(s, b.at)}.`, key: 'watch', body: [laneBoard(s, b, { me, hits }), h('p.told', null, note)] });
+    this.panelEl.classList.add('idle', 'watch');
+  }
+  /** Wait for a click, so nobody misses how their battle ended. */
+  hold(name = 'Continue') {
+    return new Promise<void>(done => {
+      const b = h('button.big', { onclick: () => done() }, name);
+      this.panelEl.querySelector('.panel-foot')?.remove();
+      this.panelEl.classList.remove('idle');
+      this.panelEl.dataset.key = 'hold';
+      this.panelEl.append(h('div.panel-foot', null, b));
+      b.focus();
+    });
   }
 
   // ------------------------------------------------------------- tooltip
@@ -223,22 +216,21 @@ export class Hud {
     if (floor) {
       if (x.building !== null) facts.push(`${FACTIONS[s.players[x.building].faction].building} (${FACTIONS[s.players[x.building].faction].name})`);
       if (x.coral) facts.push('Living Coral');
-      if (x.anemone) facts.push('Anemone: stings the first enemy to arrive each round');
+      if (x.anemone) facts.push('Anemone: stings the first enemy to arrive each round, and covers one more lane');
       if (x.cache) facts.push('Sunken cache: hold this tile in End to open it');
       if (x.mark !== null) facts.push(`${FACTIONS[s.players[x.mark].faction].name} is searching this ruin`);
       facts.push(`Loot: ${lootText(x.ruin ? null : LOOT[x.coral ? 2 : x.tier])}`);
     }
-    if (this.viewer !== null && s.ambushes.some(a => a.owner === this.viewer && R.sameSpace(a, sp))) facts.push('Your Ambush waits here');
+    if (R.contested(s, sp)) facts.push('Enemies share this space, so nobody holds it. It is settled in the Standoff phase.');
     const groups = s.players.map(p => ({ p, us: R.unitsAt(s, sp, p.i) })).filter(g => g.us.length);
     const above = s.units.filter(u => u.hex === sp.hex && u.depth !== sp.depth);
     return h('div', null, h('h4', { style: { '--d': DEPTH_COLORS[sp.depth] } }, placeName(s, sp)),
       who !== null ? h('p.held-by', null, `Held by ${FACTIONS[s.players[who].faction].name}`) : null,
       groups.map(({ p, us }) => {
-        const st = R.strength(s, p.i, us, { attacking: false }), names = new Map<string, number>();
-        for (const u of us) names.set(u.def, (names.get(u.def) ?? 0) + 1);
+        const state = us.some(u => u.wake === 2) ? 'Braced' : us.some(u => u.wake) ? 'Spent this round' : s.phase === 'maneuver' ? 'Fresh' : null;
         return h('div.group', { style: tint(p.faction) },
-          h('div', null, [...names].map(([d, n]) => `${n > 1 ? `${n} ` : ''}${UNITS[d].name}`).join(', ')),
-          h('span.stats', null, h('b', null, icon('attack'), st.attack), h('b', null, icon('defense'), st.defense), h('b', null, icon('hp'), us.reduce((n, u) => n + u.hp, 0))),
+          roster(s, us),
+          state ? h('small', null, state) : null,
           us.some(u => R.outOfDepth(s, u)) ? h('em', null, 'Out of Depth: can only swim up') : null,
           us.some(u => u.stuck >= s.round) ? h('em', null, "Can't move") : null);
       }),

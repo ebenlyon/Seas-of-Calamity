@@ -1,15 +1,28 @@
+import * as B from '../engine/battle';
 import { CARDS, RES, RULES, UNITS, starterOf, stepUnit, unlockCost } from '../engine/data';
 import * as R from '../engine/rules';
 import type {
-  Agent, BattleOption, Cost, DevAction, MoveAnswer, MoveMode, OrderKind, PlanAnswer, RecruitAnswer, Request, Space, State, Unit,
+  Agent, Battle, CommandAnswer, Cost, DevAction, HelpOption, MoveAnswer, MoveMode, PlaceAnswer, RecruitAnswer, Request, Space, SpendOption, State, Unit,
 } from '../engine/types';
+import { NONE, bestPlace, flat, lanesOf, muster, outlook, rehearse, type Extras, type F } from './duel';
 
 export type Level = 'calm' | 'rough' | 'storm';
 
+/** Things that stay true while one player thinks about one decision. */
+interface Mind {
+  need: Record<string, number>;
+  /** For each range, how good it is to be near each hex. */
+  pull: number[][];
+  /** Rival groups that could still act this round. */
+  foes: { at: Space; p: number; units: Unit[]; reach: number }[];
+  who: (number | null)[];
+  holds: Map<number, number>;
+}
+
 /**
  * A computer player. It scores positions in rough "Authority" units, looks one
- * order ahead when acting, and three orders ahead (against still rivals) when
- * planning. It never reads facedown orders or hidden hands.
+ * Command ahead, and rehearses battles before it starts them. It never reads
+ * hidden hands or a rival's pledge.
  */
 export class Bot implements Agent {
   human = false;
@@ -17,16 +30,25 @@ export class Bot implements Agent {
 
   private get noise() { return this.level === 'calm' ? 1.3 : this.level === 'rough' ? 0.3 : 0.04; }
   private jitter() { return (this.rnd() - 0.5) * this.noise; }
+  private mind: Mind | null = null;
+  private duels = new Map<string, number>();
 
   decide(req: Request, s: State, p: number): any {
+    this.mind = null;
+    this.duels.clear();
     switch (req.kind) {
       case 'loot': return [...req.hexes].sort((a, b) => this.tileLoot(s, p, b) - this.tileLoot(s, p, a)).slice(0, req.count);
       case 'develop': return this.develop(s, p);
-      case 'plan': return this.plan(s, p);
+      case 'recruit': return this.recruit(s, p, req.again);
+      case 'command': return this.command(s, p, req);
+      case 'free': return this.after(s, p);
       case 'move': return this.move(s, p, req.mode, req.from, req.optional);
-      case 'battle': return this.pickBattle(s, p, req.options, req.optional);
-      case 'recruit': return this.recruit(s, p);
-      case 'free': return this.free(s, p, req.options.map(o => o.value), req.when);
+      case 'attack': return this.attack(s, p, req.at, req.foes);
+      case 'reinforce': return this.reinforce(s, p, req.options);
+      case 'pledge': return this.pledge(s, p, req.max, req.seen);
+      case 'place': return this.placeFighter(s, p, req.optional);
+      case 'spend': return this.spend(s, p, req.options);
+      case 'leave': return this.leave(s, p);
       case 'pick': return this.pick(s, p, req);
     }
   }
@@ -34,6 +56,7 @@ export class Bot implements Agent {
   // ------------------------------------------------------------ valuation
 
   private unitValue(s: State, u: Unit): number {
+    void s;
     const d = UNITS[u.def];
     return [0.35, 0.7, 1, 1.7, 2.6][d.step] * (0.5 + 0.5 * u.hp / d.hp) + (d.step === 4 ? 2 : d.step === 3 || d.shop ? 1 : 0);
   }
@@ -43,7 +66,7 @@ export class Bot implements Agent {
     const pl = s.players[p], v: Record<string, number> = { seaweed: 0.3, coral: 0.34, rock: 0.36, gold: 0.42 };
     if (pl.step < 4) {
       const c = unlockCost(pl.faction, pl.step + 1);
-      for (const r of RES) if ((c[r] ?? 0) > pl.res[r]) v[r] += 0.3;
+      for (const r of RES) if ((c[r] ?? 0) > pl.res[r]) v[r] += 0.3 + 0.12 * Math.min(3, (c[r] ?? 0) - pl.res[r]);
     }
     if (pl.faction === 'reef') v.coral += 0.2;
     for (const r of RES) if (pl.res[r] >= 4) v[r] *= 0.5;
@@ -54,158 +77,143 @@ export class Bot implements Agent {
     return row ? row.reduce((n, r) => n + need[r], 0) / row.length : need.coral;
   }
 
+  private think(s: State, p: number): Mind {
+    if (this.mind) return this.mind;
+    const who = R.holders(s), pl = s.players[p], holds = new Map<number, number>();
+    for (const h of s.hexes) if (who[h.id] !== null) holds.set(who[h.id]!, (holds.get(who[h.id]!) ?? 0) + R.dominionWorth(h));
+    const goals: { id: number; tier: number; w: number }[] = [];
+    for (const h of s.hexes) {
+      if (who[h.id] === p) continue;
+      const taken = h.building !== null && h.building !== p;
+      let w = (h.cache ? 2.1 : h.ruin ? (s.relicDeck.length ? 1.9 : 1) : [0, 0.4, 0.65, 1.05, 1.5, 1][h.tier]) * (who[h.id] !== null || taken ? 0.6 : 1);
+      if (pl.faction === 'lantern' && h.tier >= 4) w += 0.4;
+      if (pl.faction === 'tidepool' && h.tier >= 4) w -= 0.4;
+      goals.push({ id: h.id, tier: h.tier, w });
+    }
+    goals.sort((a, b) => b.w - a.w);
+    const pull = [1, 2, 3, 4, 5].map(range => s.hexes.map(h => {
+      let v = 0;
+      for (const g of goals) { if (g.w <= v) break; if (g.tier <= range) v = Math.max(v, g.w - 0.13 * R.dist(s, h.id, g.id)); }
+      return v;
+    }));
+    const foes: Mind['foes'] = [];
+    for (const o of s.players) if (o.i !== p) for (const at of R.spacesOf(s, o.i)) {
+      const units = R.unitsAt(s, at, o.i);
+      if (units.every(u => R.outOfDepth(s, u))) continue;
+      const live = s.phase !== 'maneuver' || (!o.passed && (o.commands > 0) && units.every(u => !u.wake));
+      foes.push({ at, p: o.i, units, reach: live ? (units.some(u => UNITS[u.def].home === at.depth) ? RULES.homePace : RULES.pace) : 0 });
+    }
+    return (this.mind = { need: this.need(s, p), pull: [[], ...pull], foes, who, holds });
+  }
+
+  /** What a battle is worth to the attacker, from a rehearsal of it. Remembered while one decision lasts. */
+  private duel(s: State, at: Space, a: Unit[], d: Unit[], extra: [Extras, Extras] = [NONE, NONE]): number {
+    if (!a.length || !d.length) return -1;
+    const plain = extra[0] === NONE && extra[1] === NONE, floor = at.depth === s.hexes[at.hex].tier;
+    const sig = (g: Unit[]) => g.map(u => u.id * 10 + u.hp).join('.');
+    const key = `${floor ? s.hexes[at.hex].tier : 0}${at.depth}${floor && R.isReefTile(s.hexes[at.hex]) ? 'r' : ''}${floor && s.hexes[at.hex].anemone ? 'a' : ''}${d[0].wake === 2 ? 'b' : ''}${a[0].wake === 2 ? 'c' : ''}|${sig(a)}|${sig(d)}`;
+    if (plain) { const old = this.duels.get(key); if (old !== undefined) return old; }
+    const val = (u: Unit) => this.unitValue(s, u), pa = a[0].owner, pd = d[0].owner, att = s.players[pa], foe = s.players[pd];
+    const fa = flat(s, at, pa, true, a), fd = flat(s, at, pd, false, d);
+    const r = rehearse(muster(s, a, val, true), muster(s, d, val, false), B.laneCount(s, at),
+      [{ ...fa, rock: extra[0].rock, coral: extra[0].coral }, { ...fd, rock: extra[1].rock, coral: extra[1].coral }], a.length === 1 || d.length === 1);
+    let v = r.lost[1] - r.lost[0];
+    if (r.win === 0) {
+      v += 0.35;
+      if (at.depth >= 3 && !att.round.plunder && R.total(foe.res)) v += 0.5;
+      if (att.faction === 'current') v += (att.redWater[at.depth] ? 0 : RULES.redWater) + (att.round.wonStarted ? 0 : 0.6 * RULES.hitAndRun);
+      v += Math.max(0, Math.min(0.4, (foe.authority - att.authority) * 0.03)) + (r.left[1] ? 0.15 : 0);
+    } else v -= 0.35 + (r.left[0] ? 0.15 : 0);
+    if (plain) this.duels.set(key, v);
+    return v;
+  }
+
   /** Score for a position. Higher is better for p. */
   evaluate(s: State, p: number): number {
-    const pl = s.players[p], need = this.need(s, p);
-    let v = 0;
-    const loot: number[] = [];
-    const tiers = new Set<number>();
-    let held = 0, dom = 0;
-    const domOther = new Map<number, number>();
-    const who = R.holders(s);
-    for (const h of s.hexes) {
-      const w = who[h.id];
-      if (w === null) continue;
-      if (w !== p) {
-        if (h.tier === 3 || h.tier === 4) domOther.set(w, (domOther.get(w) ?? 0) + 1);
-        continue;
+    const m = this.think(s, p), pl = s.players[p];
+    let v = 0, held = 0, dom = 0;
+    const loot: number[] = [], tiers = new Set<number>(), spaces = R.spacesOf(s, p);
+    const guard = new Set<number>();
+    for (const sp of spaces) {
+      const h = s.hexes[sp.hex], mine = R.unitsAt(s, sp, p), foes = R.enemiesAt(s, sp, p), floor = sp.depth === h.tier;
+      if (floor) guard.add(h.id);
+      const holds = floor && !foes.length && R.holder(s, h) === p;
+      if (holds) {
+        held++;
+        tiers.add(h.tier);
+        loot.push(this.tileLoot(s, p, h.id, m.need));
+        dom += R.dominionWorth(h);
+        if (h.ruin && s.relicDeck.length) v += h.mark === p ? 1.5 : 0.9;
+        if (h.cache) v += 1.2;
+        if (h.building === null && h.tier <= 2) v += 0.05;
       }
-      held++;
-      tiers.add(h.tier);
-      loot.push(this.tileLoot(s, p, h.id, need));
-      if (h.tier === 3 || h.tier === 4) dom++;
-      if (h.ruin && s.relicDeck.length) v += h.mark === p ? 1.5 : 0.75;
-      if (h.cache) v += 1.1;
-      if (h.building === null && h.tier <= 2) v += 0.05;
+      // Idle units drift toward something worth having. One of them stays to hold the tile.
+      const rest = holds ? [...mine].sort((a, b) => UNITS[a.def].step - UNITS[b.def].step).slice(1) : mine;
+      for (const u of rest) v += m.pull[Math.min(5, R.rangeOf(s, u))][u.hex] * (0.55 + UNITS[u.def].step * 0.3) - Math.abs(u.depth - Math.min(h.tier, UNITS[u.def].range)) * 0.03;
+      v -= mine.filter(u => R.outOfDepth(s, u)).length * 0.35;
+      v -= Math.max(0, mine.length - (pl.faction === 'tidepool' ? 6 : 4)) * 0.08;
+      const able = mine.filter(u => !R.outOfDepth(s, u));
+      for (const o of new Set(foes.map(u => u.owner))) {
+        const theirs = foes.filter(u => u.owner === o), fit = theirs.filter(u => !R.outOfDepth(s, u));
+        const go = able.length ? this.duel(s, sp, able, theirs) : -1, risk = fit.length ? this.duel(s, sp, fit, mine) : -1;
+        v += go > 0 ? go * 0.85 : -Math.max(0, risk) * 0.8;
+      }
+      if (floor && !foes.length && R.clearable(s, sp, p)) v += 0.6;
+      // Rivals who can still reach this space.
+      let worst = 0;
+      for (const f of m.foes) {
+        if (!f.reach || R.sameSpace(f.at, sp) || R.dist(s, f.at.hex, sp.hex) > f.reach || !f.units.every(u => R.rangeOf(s, u) >= sp.depth)) continue;
+        worst = Math.max(worst, this.duel(s, sp, f.units, mine) * (pl.faction === 'current' ? 0.5 : 1));
+      }
+      v -= worst * 0.2;
     }
     loot.sort((a, b) => b - a).slice(0, R.lootLimit(s, p)).forEach(x => { v += x; });
-    const rival = Math.max(0, ...domOther.values());
-    v += Math.min(dom, 4) * 0.22 + (dom >= RULES.dominionMin && dom > rival ? 1 : 0);
-
-    const mySpaces = R.spacesOf(s, p);
-    for (const sp of mySpaces) {
-      const mine = R.unitsAt(s, sp, p), foes = R.enemiesAt(s, sp, p);
-      const drowned = mine.filter(u => R.outOfDepth(s, u));
-      v -= drowned.length * 0.35;
-      // Crowding wastes units.
-      v -= Math.max(0, mine.length - (pl.faction === 'tidepool' ? 6 : 4)) * 0.08;
-      for (const o of new Set(foes.map(u => u.owner))) {
-        const theirs = foes.filter(u => u.owner === o);
-        v += Math.max(0, this.battleValue(s, p, { from: sp, at: sp, kind: 'fight', target: o })) * 0.7;
-        v -= this.threat(s, p, mine, o, theirs) * 0.6;
-      }
-      if (sp.depth === s.hexes[sp.hex].tier) {
-        const h = s.hexes[sp.hex];
-        const reef = R.reefPlayer(s);
-        if (!foes.length && ((h.building !== null && h.building !== p) || (h.coral && pl.faction !== 'reef' && R.canClear(s, h, mine.length, reef)))) v += 0.6;
-      }
-    }
+    const rival = Math.max(0, ...[...m.holds].filter(([o]) => o !== p).map(([, n]) => n));
+    v += Math.min(dom, 7) * 0.2 + (dom >= RULES.dominionMin && dom > rival ? 1 : 0);
     // Leaving buildings alone invites raids.
     for (const h of s.hexes) {
-      if (h.building !== p) continue;
-      const guard = s.units.some(u => u.owner === p && u.hex === h.id && u.depth === h.tier);
-      if (guard) continue;
-      const near = s.units.some(u => u.owner !== p && R.dist(s, u.hex, h.id) <= 2 && R.rangeOf(s, u) >= h.tier);
-      v -= near ? 0.7 : 0.1;
-    }
-    // Pull idle units toward something worth having.
-    const goals = s.hexes.filter(h => who[h.id] === null && (h.building === null || h.building === p))
-      .map(h => ({ h, worth: h.cache || h.ruin ? 0 : h.tier >= 3 ? 0.5 : 1.2 }));
-    for (const u of s.units) {
-      if (u.owner !== p) continue;
-      const range = R.rangeOf(s, u);
-      let best = 9;
-      for (const { h, worth } of goals) {
-        if (h.tier > range) continue;
-        const d = R.dist(s, u.hex, h.id) + worth + Math.abs(u.depth - h.tier) * 0.3;
-        if (d < best) best = d;
-      }
-      v -= best * 0.035 * (1 + UNITS[u.def].step * 0.8);
+      if (h.building !== p || guard.has(h.id)) continue;
+      v -= m.foes.some(f => R.dist(s, f.at.hex, h.id) <= 3 && f.units.some(u => R.rangeOf(s, u) >= h.tier)) ? 0.6 : 0.04;
     }
 
     switch (pl.faction) {
       case 'tidepool':
-        v += Math.min(tiers.size, 3) * 0.3 + (tiers.size >= 3 ? 0.9 + (held >= 6 ? 0.9 : held * 0.08) : 0);
+        v += Math.min(tiers.size, 3) * 0.3 + (tiers.size >= 3 ? R.manyWaters(s).reduce((n, k) => n + (held >= k ? 0.9 : 0), held * 0.1) : 0);
         break;
       case 'reef': {
         const spots = new Set(R.growSpots(s, p).map(h => h.id));
         v += Math.min(spots.size, 6) * 0.07;
         for (const t of [1, 2, 3]) if (!pl.growth[t] && [...spots].some(id => s.hexes[id].tier === t)) v += 0.35;
-        for (const h of s.hexes) if (h.coral && s.units.some(u => u.owner !== p && u.hex === h.id && R.onFloor(s, u)) && !s.units.some(u => u.owner === p && u.hex === h.id && R.onFloor(s, u))) v -= 0.5;
+        for (const h of s.hexes) if (h.coral && !guard.has(h.id) && s.units.some(u => u.owner !== p && u.hex === h.id && R.onFloor(s, u))) v -= 0.5;
         break;
       }
       case 'current': {
-        const tangled = mySpaces.some(sp => R.enemiesAt(s, sp, p).length);
-        if (pl.round.wonStarted && !tangled) v += 0.9 * RULES.hitAndRun;
-        // Hunt: the best strike group wants to be a swim away from prey it can beat.
+        // Hunt: the best packs want to be within a swim of prey they can beat.
         const hunts: number[] = [];
-        for (const sp of mySpaces) {
-          const pack = R.unitsAt(s, sp, p).filter(u => !R.outOfDepth(s, u));
-          if (!pack.length) continue;
-          const reach = Math.min(...pack.map(u => R.rangeOf(s, u)));
-          const attack = R.strength(s, p, pack, { attacking: true }).attack;
+        for (const sp of spaces) {
+          const pack = R.unitsAt(s, sp, p).filter(u => !R.outOfDepth(s, u)), reach = Math.min(...pack.map(u => R.rangeOf(s, u)));
           let hunt = 0;
-          for (const u of s.units) {
-            if (u.owner === p || u.depth > reach || s.players[u.owner].i === p) continue;
-            const prey = R.unitsAt(s, u, u.owner);
-            const guard = R.strength(s, u.owner, prey, { attacking: false }).defense;
-            const edge = attack - guard;
-            if (edge < 1) continue;
-            const fresh = pl.redWater[u.depth] ? 1.4 : 3;
-            const d = R.dist(s, sp.hex, u.hex) + Math.abs(sp.depth - u.depth) * 0.4;
-            hunt = Math.max(hunt, (fresh * Math.min(1, 0.5 + edge * 0.2)) / (1 + d * 0.5));
+          for (const f of m.foes) {
+            if (!pack.length || f.at.depth > reach) continue;
+            const d = R.dist(s, sp.hex, f.at.hex);
+            if (d > 9 || (d === 0 && f.at.depth === sp.depth)) continue;
+            const edge = this.duel(s, f.at, pack, f.units);
+            if (edge > 0.2) hunt = Math.max(hunt, Math.min(3, edge) / (1 + d * 0.45));
           }
           hunts.push(hunt);
         }
-        hunts.sort((x, y) => y - x).slice(0, 3).forEach((x, i) => { v += x * [1, 0.6, 0.4][i]; });
+        hunts.sort((x, y) => y - x).slice(0, 3).forEach((x, i) => { v += x * [0.8, 0.45, 0.3][i]; });
         break;
       }
       case 'lantern': {
-        if (!R.isUsed(pl, 'vigil') && s.units.some(u => u.def === 'acolyte' && u.owner === p && s.hexes[u.hex].tier >= 4)) v += 0.55;
-        v += Math.min(3, s.units.filter(u => u.def === 'acolyte' && u.owner === p && s.hexes[u.hex].tier >= 4).length) * 0.12;
+        const deep = s.units.filter(u => u.def === 'acolyte' && u.owner === p && s.hexes[u.hex].tier >= 4).length;
+        if (!R.isUsed(pl, 'vigil') && deep) v += 0.55;
+        v += Math.min(3, deep) * 0.12;
         if (R.lureOptions(s, p).length) v += 0.5;
         break;
       }
     }
     return v;
-  }
-
-  private odds(s: State, p: number, o: BattleOption, ambush = false) {
-    const ranged = o.from.depth !== o.at.depth;
-    const A = R.unitsAt(s, o.from, p).filter(u => !R.outOfDepth(s, u) && (!ranged || u.def === 'needle'));
-    const D = R.unitsAt(s, o.at, o.target);
-    const open = o.at.depth !== s.hexes[o.at.hex].tier;
-    const a = R.strength(s, p, A, { attacking: true, openWater: open, ambush, lunge: s.players[p].round.lunge });
-    const d = R.strength(s, o.target, D, { attacking: false });
-    const back = R.strength(s, p, A, { attacking: false });
-    return { A, D, ...R.odds(a.attack, d.defense, A.length, D.length), counter: R.winnerDamage(d.attack, back.defense, D.length, A.length) };
-  }
-
-  battleValue(s: State, p: number, o: BattleOption, ambush = false): number {
-    const pl = s.players[p];
-    if (o.kind === 'clear') return 1.35 + (o.what === 'building' ? 0.5 : 0);
-    const { A, D, win, tie, lose, dmg, counter } = this.odds(s, p, o, ambush);
-    if (!A.length || !D.length) return -1;
-    const kill = (g: Unit[], n: number) => g.map(u => (u.hp === 1 ? this.unitValue(s, u) : 0.25 * this.unitValue(s, u))).sort((x, y) => y - x).slice(0, n).reduce((x, y) => x + y, 0);
-    const soft = (g: Unit[], n: number) => g.map(u => (u.hp === 1 ? this.unitValue(s, u) : 0.2)).sort((x, y) => x - y).slice(0, n).reduce((x, y) => x + y, 0);
-    let prize = kill(D, dmg);
-    if (o.at.depth >= 3 && !pl.round.plunder && R.total(s.players[o.target].res)) prize += 0.55;
-    if (pl.faction === 'current') {
-      if (!pl.redWater[o.at.depth]) prize += RULES.redWater;
-      if (!pl.round.wonStarted) prize += 0.6 * RULES.hitAndRun;
-    }
-    // Breaking a hold is worth something on its own.
-    if (o.at.depth === s.hexes[o.at.hex].tier && D.length <= dmg) prize += 0.35;
-    const lead = s.players[o.target].authority - pl.authority;
-    prize += Math.max(0, Math.min(0.4, lead * 0.03));
-    return win * (prize - soft(A, 1)) + tie * (kill(D, 1) * 0.6 - soft(A, 1)) - lose * (soft(A, counter) + 0.1 - soft(D, 1) * 0.5);
-  }
-
-  private threat(s: State, p: number, mine: Unit[], foe: number, theirs: Unit[]): number {
-    const a = R.strength(s, foe, theirs, { attacking: true }), d = R.strength(s, p, mine, { attacking: false });
-    const o = R.odds(a.attack, d.defense, theirs.length, mine.length);
-    const vals = mine.map(u => (u.hp === 1 ? this.unitValue(s, u) : 0.25)).sort((x, y) => y - x);
-    return o.win * vals.slice(0, o.dmg).reduce((x, y) => x + y, 0);
   }
 
   // ------------------------------------------------------------- movement
@@ -228,6 +236,7 @@ export class Bot implements Agent {
     return [...sets.values()];
   }
 
+  /** Try something, score it, and put everything back. */
   private place(s: State, ids: number[], to: Space) {
     const units = ids.map(id => s.units.find(u => u.id === id)!), old = units.map(u => [u.hex, u.depth]);
     for (const u of units) { u.hex = to.hex; u.depth = to.depth; }
@@ -235,7 +244,7 @@ export class Bot implements Agent {
   }
 
   bestMove(s: State, p: number, mode: MoveMode, from?: number[]): { a: MoveAnswer; gain: number } | null {
-    const base = this.evaluate(s, p);
+    const m = this.think(s, p), base = this.evaluate(s, p), occupied = new Set(m.foes.map(f => f.at.hex * 8 + f.at.depth));
     let best: { a: MoveAnswer; gain: number } | null = null;
     let spaces = R.movableSpaces(s, p, mode);
     if (from) {
@@ -243,10 +252,16 @@ export class Bot implements Agent {
       spaces = u ? [{ hex: u.hex, depth: u.depth }] : [];
     }
     for (const sp of spaces) for (const ids of this.groups(s, sp, p, mode, from)) {
-      for (const t of R.moveTargets(s, ids, mode)) {
-        const h = s.hexes[t.hex];
-        // Cheap filter: skip aimless hops into empty open water.
-        const undo = this.place(s, ids, t);
+      const us = ids.map(id => s.units.find(u => u.id === id)!), range = Math.max(1, Math.min(...us.map(u => R.rangeOf(s, u))));
+      // Rank targets by a quick guess, then look closely at the best few.
+      const list = R.moveTargets(s, ids, mode).map(t => {
+        const h = s.hexes[t.hex], floor = t.depth === h.tier, open = floor && m.who[t.hex] === null && (h.building === null || h.building === p);
+        let q = m.pull[Math.min(5, range)][t.hex] + (open ? 0.5 + (h.ruin || h.cache ? 1 : 0) + (h.tier >= 3 ? 0.3 : 0) : 0) - (floor ? 0 : 0.1);
+        if (occupied.has(t.hex * 8 + t.depth)) q += 1.5;
+        return { t, q };
+      }).sort((a, b) => b.q - a.q).slice(0, mode === 'move' ? 9 : 12);
+      for (const { t } of list) {
+        const h = s.hexes[t.hex], undo = this.place(s, ids, t);
         let gain = this.evaluate(s, p) - base + this.jitter();
         if (h.anemone && t.depth === h.tier && s.players[p].faction !== 'reef') gain -= 0.4;
         undo();
@@ -262,77 +277,190 @@ export class Bot implements Agent {
     return optional && b.gain <= 0.01 ? null : b.a;
   }
 
-  private pickBattle(s: State, p: number, options: BattleOption[], optional: boolean): number | null {
-    let best = -1, v = optional ? 0 : -Infinity;
-    options.forEach((o, i) => { const x = this.battleValue(s, p, o) + this.jitter() * 0.5; if (x > v) { v = x; best = i; } });
-    return best < 0 ? null : best;
-  }
+  // ------------------------------------------------------------- commands
 
-  // ------------------------------------------------------------- planning
-
-  private plan(s: State, p: number): PlanAnswer {
+  private command(s: State, p: number, req: Extract<Request, { kind: 'command' }>): CommandAnswer {
     const pl = s.players[p];
-    const orders: OrderKind[] = [], undo: (() => void)[] = [];
-    let recruits = 0, fights = 0, ambushed = false;
-    const left = { move: 3, battle: 3, recruit: 3, ambush: 1 };
-    for (let i = 0; i < 3; i++) {
-      const opts: { k: OrderKind; v: number; run?: () => void }[] = [];
-      const m = this.bestMove(s, p, 'move');
-      if (m) opts.push({ k: 'move', v: m.gain + 0.05, run: () => undo.push(this.place(s, m.a.units, m.a.to)) });
-      const fight = Math.max(-1, ...R.battleOptions(s, p).map(o => this.battleValue(s, p, o)));
-      opts.push({ k: 'battle', v: fight * Math.pow(0.6, fights) });
-      opts.push({ k: 'recruit', v: this.recruitValue(s, p) * Math.pow(0.72, recruits) });
-      if (!ambushed) opts.push({ k: 'ambush', v: this.ambushSpot(s, p).v - i * 0.1 });
-      const best = opts.filter(o => left[o.k] > 0).map(o => ({ ...o, v: o.v + this.jitter() * 0.6 })).sort((a, b) => b.v - a.v)[0];
-      orders.push(best.k);
-      left[best.k]--;
-      best.run?.();
-      if (best.k === 'recruit') recruits++;
-      if (best.k === 'battle') fights++;
-      if (best.k === 'ambush') ambushed = true;
+    // Free things that are plainly good come first, or last if they might get better.
+    let pow = -1, v = 0.05;
+    req.free.forEach((o, i) => { const x = this.freeValue(s, p, o.value, pl.commands <= 1); if (x > v) { v = x; pow = i; } });
+    if (pow >= 0) return { a: 'free', v: req.free[pow].value };
+    for (const card of req.tactics) if (this.tacticWorth(s, p, card)) return { a: 'tactic', card };
+    if (!pl.commands) {
+      if (!pl.round.used.extra && pl.res.gold > 0 && R.canPay(pl, RULES.extraCommand)) {
+        const next = pl.step < 4 ? unlockCost(pl.faction, pl.step + 1).gold ?? 0 : 0;
+        const b = this.bestMove(s, p, 'move');
+        if (b && b.gain > (pl.res.gold > next ? 0.5 : 0.95)) return { a: 'buy' };
+      }
+      return { a: 'pass' };
     }
-    while (undo.length) undo.pop()!();
-    // Tuck Tactics where they fit best.
-    const tactics: PlanAnswer['tactics'] = [];
-    for (const card of pl.hand) {
-      if (tactics.length >= RULES.maxTactics) break;
-      const b = orders.indexOf('battle'), lastMove = orders.lastIndexOf('move');
-      let slot = 0;
-      if (['lunge', 'undertow', 'cutrun'].includes(card)) { if (b < 0) continue; slot = b; }
-      else if (card === 'redtide' || card === 'baitball') slot = lastMove >= 0 ? lastMove : 0;
-      else if (card === 'dim') slot = 0;
-      tactics.push({ card, slot });
-    }
-    return { orders, tactics };
-  }
-
-  private recruitValue(s: State, p: number): number {
-    const pl = s.players[p], n = s.units.filter(u => u.owner === p).length;
-    const a = this.recruit(s, p);
-    let v = 0;
-    for (const t of Object.values(a.picks)) if (t) v += 0.45 + UNITS[t].step * 0.22;
-    if (a.nursery !== null) v += 0.4;
-    v *= n < 5 ? 1.7 : n < 9 ? 1.1 : n < 14 ? 0.7 : 0.35;
-    if (pl.faction === 'lantern' && R.count(s, p, 'acolyte') < 4) v += 0.4;
-    return v;
-  }
-
-  private ambushSpot(s: State, p: number): { sp: Space | null; v: number } {
-    let best: Space | null = null, v = 0;
+    let best: CommandAnswer = { a: 'pass' }, top = 0.03;
+    const b = this.bestMove(s, p, 'move');
+    if (b && b.gain > top) { top = b.gain; best = { a: 'move', ...b.a }; }
+    const m = this.think(s, p);
     for (const sp of R.spacesOf(s, p)) {
+      if (!R.fresh(s, sp, p)) continue;
+      const what = R.clearable(s, sp, p);
+      if (what) { const x = 1.2 + (what === 'building' ? 0.4 : 0) + this.jitter(); if (x > top) { top = x; best = { a: 'clear', at: sp }; } }
+      // Brace when somebody could hit this group and digging in helps.
+      const mine = R.unitsAt(s, sp, p), threats = m.foes.filter(f => R.sameSpace(f.at, sp) || (f.reach && R.dist(s, f.at.hex, sp.hex) <= f.reach && f.units.every(u => R.rangeOf(s, u) >= sp.depth)));
+      if (!threats.length) continue;
+      const risk = () => Math.max(0, ...threats.map(f => this.duel(s, sp, f.units, mine) * (R.sameSpace(f.at, sp) ? 1 : 0.45)));
+      const now = risk();
+      if (now < 0.15) continue;
+      mine.forEach(u => { u.wake = 2; });
+      const dug = risk();
+      mine.forEach(u => { u.wake = 0; });
+      const stake = R.holder(s, s.hexes[sp.hex]) === p ? 0.1 : 0;
+      const x = (now - dug) * 0.9 + stake + this.jitter() * 0.5;
+      if (now - dug > 0.05 && x > top) { top = x; best = { a: 'brace', at: sp }; }
+    }
+    // Hold the last Command back when reserves next to a coming fight could tip it.
+    if (best.a !== 'pass' && pl.commands <= 2 && this.reserveWorth(s, p) > top) return { a: 'pass' };
+    return best;
+  }
+
+  /** How much a kept Command could swing the fights already on the board. */
+  private reserveWorth(s: State, p: number): number {
+    let worth = 0;
+    for (const sp of R.sharedSpaces(s)) {
       const mine = R.unitsAt(s, sp, p).filter(u => !R.outOfDepth(s, u));
       if (!mine.length) continue;
-      const h = s.hexes[sp.hex];
-      const near = s.units.filter(u => u.owner !== p && R.dist(s, u.hex, sp.hex) <= 2 && !(u.hex === sp.hex && u.depth === sp.depth) && R.rangeOf(s, u) >= sp.depth).length;
-      const power = R.strength(s, p, mine, { attacking: true, ambush: true }).attack;
-      const lure = (h.ruin ? 0.3 : 0) + (h.cache ? 0.2 : 0) + (h.tier >= 3 && sp.depth === h.tier ? 0.15 : 0);
-      const x = near ? Math.min(near, 5) * 0.08 + power * 0.12 + lure : 0;
-      if (x > v) { v = x; best = sp; }
+      const foes = [...new Set(R.enemiesAt(s, sp, p).map(u => u.owner))].map(o => R.unitsAt(s, sp, o));
+      const val = (us: Unit[]) => Math.max(...foes.map(f => { const go = this.duel(s, sp, us, f); return go > 0 ? go : -Math.max(0, this.duel(s, sp, f, us)); }));
+      const now = val(mine);
+      for (const o of R.helpOptions(s, sp, p)) {
+        const us = o.units.map(id => s.units.find(u => u.id === id)!).sort((a, b) => UNITS[b.def].step - UNITS[a.def].step).slice(0, Math.min(2, o.max));
+        const undo = this.place(s, us.map(u => u.id), sp);
+        worth = Math.max(worth, val([...mine, ...us]) - now);
+        undo();
+      }
     }
-    return { sp: best, v };
+    return worth * 0.8;
   }
 
-  private recruit(s: State, p: number): RecruitAnswer {
+  private after(s: State, p: number): number | null {
+    const b = this.bestMove(s, p, 'slide');
+    return b && b.gain > 0.3 ? 0 : null;
+  }
+
+  private tacticWorth(s: State, p: number, card: string): boolean {
+    const pl = s.players[p];
+    switch (card) {
+      case 'split': return R.spacesOf(s, p).some(sp => R.unitsAt(s, sp, p).length >= 4);
+      case 'redtide': return R.spacesOf(s, p).some(sp => R.enemiesAt(s, sp, p).length > 1);
+      case 'bleach': return R.coralOf(s).length >= 8;
+      case 'spur': return !R.coralOf(s).length || R.growSpots(s, p).some(h => !pl.growth[h.tier] || h.nbrs.some(n => s.hexes[n].coral));
+      case 'creep': return (this.bestMove(s, p, 'creep')?.gain ?? 0) > 0.2;
+      case 'maelstrom': return s.units.some(u => u.owner !== p && u.depth === 3 && this.think(s, p).who[u.hex] === u.owner);
+    }
+    return true;
+  }
+
+  // -------------------------------------------------------------- battles
+
+  private attack(s: State, p: number, at: Space, foes: number[]): number | null {
+    const mine = R.unitsAt(s, at, p).filter(u => !R.outOfDepth(s, u)), purse = this.purse(s, p);
+    let best: number | null = null, v = 0;
+    for (const o of foes) {
+      const x = this.duel(s, at, mine, R.unitsAt(s, at, o), [purse, NONE]) + this.jitter();
+      if (x > v) { v = x; best = o; }
+    }
+    return best;
+  }
+  /** What could be spared for a battle without a second thought. */
+  private purse(s: State, p: number): Extras {
+    const r = s.players[p].res;
+    return { atk: 0, def: 0, rock: Math.min(2, r.rock), coral: Math.min(1, r.coral) };
+  }
+
+  private side(b: Battle, p: number): 0 | 1 { return b.sides[0].p === p ? 0 : 1; }
+
+  private reinforce(s: State, p: number, options: HelpOption[]): { units: number[] } | null {
+    const b = s.battle!, side = this.side(b, p), foe = R.unitsAt(s, b.at, b.sides[1 - side].p), mine = R.unitsAt(s, b.at, p), val = (us: Unit[]) =>
+      (side === 0 ? this.duel(s, b.at, us, foe) : -this.duel(s, b.at, foe, us));
+    const now = val(mine);
+    let best: number[] | null = null, v = 0.12;
+    for (const o of options) {
+      const us = o.units.map(id => s.units.find(u => u.id === id)!).sort((x, y) => UNITS[y.def].step - UNITS[x.def].step);
+      const kinds = [...new Map(us.map(u => [u.def, u])).values()], sets: Unit[][] = [us.slice(0, 1), us.slice(0, 2), us.filter(u => UNITS[u.def].schooling).slice(0, 3), ...kinds.map(u => [u]), ...kinds.map(u => us.filter(x => x.def === u.def).slice(0, 2))];
+      for (const g of sets) {
+        const ids = g.map(u => u.id);
+        if (!R.helpOk(s, o, ids)) continue;
+        const undo = this.place(s, ids, b.at), x = val([...mine, ...g]) - now + this.jitter() * 0.5 - (R.holder(s, s.hexes[o.from.hex]) === p ? 0.1 : 0);
+        undo();
+        if (x > v) { v = x; best = ids; }
+      }
+    }
+    return best && { units: best };
+  }
+
+  private pledge(s: State, p: number, max: number, seen: Cost | null): Cost {
+    const b = s.battle!, side = this.side(b, p), res = s.players[p].res, need = this.need(s, p);
+    const A = R.unitsAt(s, b.at, b.sides[0].p).filter(u => !R.outOfDepth(s, u)), D = R.unitsAt(s, b.at, b.sides[1].p);
+    const foe: Extras = seen ? { atk: 0, def: 0, rock: seen.rock ?? 0, coral: seen.coral ?? 0 } : NONE;
+    let best: Cost = {}, top = -Infinity;
+    for (let rock = 0; rock <= Math.min(max, res.rock); rock++) for (let coral = 0; coral <= Math.min(max - rock, res.coral, 2); coral++) {
+      const me: Extras = { atk: 0, def: 0, rock, coral }, v = this.duel(s, b.at, A, D, side === 0 ? [me, foe] : [foe, me]);
+      const x = (side === 0 ? v : -v) - rock * (0.12 + need.rock * 0.6) - coral * (0.12 + need.coral * 0.6) + this.jitter() * 0.5;
+      if (x > top) { top = x; best = { rock, coral }; }
+    }
+    // Kelp for the way out when it looks bad and there is somebody worth saving.
+    const left = max - (best.rock ?? 0) - (best.coral ?? 0), mine = side === 0 ? A : D;
+    if (left > 0 && top < 0.1 && res.seaweed > 0 && mine.length > 1 && Math.min(...mine.map(u => (u.hp > 1 ? 0.3 : this.unitValue(s, u)))) >= 0.3) best.seaweed = 1;
+    return best;
+  }
+
+  private placeFighter(s: State, p: number, optional: boolean): PlaceAnswer | null {
+    const b = s.battle!, side = this.side(b, p), val = (u: Unit) => this.unitValue(s, u), spare = B.reserve(s, b, side);
+    const l = lanesOf(s, b, val), list: F[] = muster(s, spare, val, side === 0);
+    if (this.level === 'calm' && this.rnd() < 0.5) return { lane: l[side].findIndex(f => !f), units: list[0].ids };
+    const best = bestPlace(l, side, list, b.clash === 1);
+    if (best) return { lane: best.lane, units: best.f.ids };
+    return optional ? null : { lane: l[side].findIndex(f => !f), units: list[0].ids };
+  }
+
+  private spend(s: State, p: number, options: SpendOption[]): number | null {
+    const b = s.battle!, side = this.side(b, p), val = (u: Unit) => this.unitValue(s, u), base = outlook(lanesOf(s, b, val), side);
+    let best: number | null = null, v = 0;
+    options.forEach((o, i) => {
+      const l = lanesOf(s, b, val), f = l[side][o.lane];
+      let cost = 0.1, sure = 0;
+      switch (o.id) {
+        case 'brace': case 'cover': case 'blackwater': f!.d++; cost = 0; sure = 0.01; break;
+        case 'support': case 'wakes': case 'hunters': case 'statue': f!.a++; cost = 0; sure = 0.01; break;
+        case 'rock': f!.a += 2; break;
+        case 'coral': f!.d++; break;
+        case 'gold': [l[side][o.lane], l[side][o.lane2!]] = [l[side][o.lane2!], f]; cost = 0.08; break;
+        case 'relic:halberd': f!.a += 2; cost = 0.5; break;
+        case 'relic:treatise': f!.d += 2; cost = 0.5; break;
+        case 'relic:shield': f!.hp += 2; cost = 0.5; break;
+        case 'card:lunge': f!.a += 2; break;
+        case 'card:undertow': l[1 - side][o.lane]!.s = false; break;
+        case 'card:baitball': l[side].forEach(x => { if (x) x.d++; }); break;
+        case 'card:dim': cost = 9; if (b.sides[1 - side].pledge.rock) { cost = 0; sure = 0.05; } break;
+      }
+      // Pledged things are lost anyway, so late in a battle they are free.
+      if ((o.id === 'rock' || o.id === 'coral' || o.id === 'gold') && b.clash === b.clashes) cost = 0.01;
+      const x = outlook(l, side) - base - cost + sure + this.jitter() * 0.3 * (cost ? 1 : 0);
+      if (x > v) { v = x; best = i; }
+    });
+    return best;
+  }
+
+  /** Break off when the rest of the battle looks worse than a parting hit. */
+  private leave(s: State, p: number): boolean {
+    const b = s.battle!, side = this.side(b, p), val = (u: Unit) => this.unitValue(s, u), sides = [0, 1] as const;
+    const spare = sides.map(k => { const us = B.reserve(s, b, k); return us.length ? muster(s, us, val, k === 0) : []; });
+    const l = lanesOf(s, { ...b, sides: b.sides.map(x => ({ ...x, atk: x.atk.map(() => 0), def: x.def.map(() => 0), shield: x.shield.map(() => 0), still: x.still.map(() => false), tokens: [] })) as unknown as Battle['sides'], clash: b.clash + 1 }, val);
+    const ext = sides.map(k => { const us = R.unitsAt(s, b.at, b.sides[k].p), x = flat(s, b.at, b.sides[k].p, k === 0, us); return { ...x, rock: b.sides[k].pledge.rock, coral: b.sides[k].pledge.coral }; }) as [Extras, Extras];
+    const r = rehearse(spare[0], spare[1], b.sides[0].lanes.length, ext, false, l, b.clash + 1, b.clashes);
+    const hit = b.sides[side].pledge.seaweed ? 0 : Math.min(...R.unitsAt(s, b.at, p).map(u => (u.hp > 1 ? 0.25 * val(u) : val(u))));
+    const stay = r.lost[1 - side] - r.lost[side] + (r.win === side ? 0.8 : -hit);
+    return stay + this.jitter() * 0.5 < -hit - 0.1;
+  }
+
+  private recruit(s: State, p: number, again: boolean): RecruitAnswer {
     const pl = s.players[p], res = { ...pl.res }, picks: RecruitAnswer['picks'] = {};
     const placed: Record<string, number> = {};
     const save: Cost = pl.step < 4 && !['tidepool'].includes(pl.faction) ? unlockCost(pl.faction, pl.step + 1) : {};
@@ -352,7 +480,7 @@ export class Bot implements Agent {
       }
     }
     const st = starterOf(pl.faction).id;
-    const n = R.isUsed(pl, 'nursery') || R.supply(s, p, st) - (placed[st] ?? 0) < 1 ? undefined
+    const n = again || R.supply(s, p, st) - (placed[st] ?? 0) < 1 ? undefined
       : R.buildingsOf(s, p).find(h => h.tier === 1 && R.roomFor(s, h.id, p, 2)) ?? R.buildingsOf(s, p).find(h => h.tier === 1 && R.roomFor(s, h.id, p, 1));
     return { picks, nursery: n?.id ?? null };
   }
@@ -368,6 +496,7 @@ export class Bot implements Agent {
 
   private develop(s: State, p: number): DevAction {
     const pl = s.players[p], acts = R.devActions(s, p);
+    const army = s.units.filter(u => u.owner === p).length;
     const spots = pl.faction === 'reef' ? R.growSpots(s, p) : [];
     const next = pl.step < 4 ? unlockCost(pl.faction, pl.step + 1) : {};
     // How much an expense delays the next unlock.
@@ -382,14 +511,14 @@ export class Bot implements Agent {
         case 'build': {
           const h = s.hexes[a.hex];
           const foes = s.units.filter(u => u.owner !== p && R.dist(s, u.hex, a.hex) <= 2).length;
-          x = [3, 2.1, 1.7, 0.7, 0.4][built] - delay(RULES.buildingCost) + (h.tier === 1 ? 0.1 : 0.05) - foes * 0.12;
+          x = [3, 2.1, 1.7, 0.7, 0.4][built] - delay(RULES.buildingCost) + (h.tier === 1 ? 0.1 : 0.05) - 0.07 * Math.min(...s.hexes.filter(o => o.ruin).map(o => R.dist(s, o.id, a.hex))) + 0.3 - foes * 0.12;
           x -= R.buildingsOf(s, p).some(b => R.dist(s, b.id, a.hex) <= 1) ? 0.25 : 0;
           break;
         }
         case 'buy': x = (Bot.CARD_VALUE[a.card] ?? 1) - delay(CARDS[a.card].cost); break;
         case 'refresh': x = pl.res.gold >= 3 ? 0.2 : -1; break;
         case 'swap': {
-          const surplus = pl.res[a.from] - (next[a.from] ?? 0) >= 2, short = (next[a.to] ?? 0) > pl.res[a.to];
+          const surplus = pl.res[a.from] - (next[a.from] ?? 0) >= R.swapRate(s, p), short = (next[a.to] ?? 0) > pl.res[a.to];
           x = surplus && short ? 0.9 : R.total(pl.res) > 8 && surplus && pl.res[a.to] < 2 ? 0.3 : -1;
           break;
         }
@@ -403,6 +532,13 @@ export class Bot implements Agent {
           break;
         }
         case 'anemone': x = a.free ? 1 : (s.units.some(u => u.owner === p && u.hex === a.hex) ? 0.7 : 0.5) - delay(RULES.anemoneCost); break;
+        case 'recruit': {
+          // The free one waits until this round's unlock and building are done.
+          if (!R.isUsed(pl, 'recruit')) { x = 0.12; break; }
+          const n = R.buildingsOf(s, p).filter(h => R.roomFor(s, h.id, p)).length;
+          x = n * (army < 6 ? 0.55 : army < 10 ? 0.35 : 0.18) - delay(RULES.secondRecruit) - 0.1;
+          break;
+        }
         case 'done': continue;
       }
       x += this.jitter() * 0.4;
@@ -413,36 +549,26 @@ export class Bot implements Agent {
 
   // -------------------------------------------------------- free abilities
 
-  private free(s: State, p: number, options: string[], when: 'before' | 'after'): number | null {
-    let best = -1, v = 0.05;
-    options.forEach((o, i) => { const x = this.freeValue(s, p, o, when); if (x > v) { v = x; best = i; } });
-    return best < 0 ? null : best;
-  }
-
-  private freeValue(s: State, p: number, o: string, when: string): number {
+  private freeValue(s: State, p: number, o: string, late: boolean): number {
     const pl = s.players[p];
     switch (o) {
-      case 'slide': {
-        const b = this.bestMove(s, p, 'slide');
-        const slotsLeft = 2 - s.slot;
-        return b ? b.gain - 0.15 - slotsLeft * 0.12 - (when === 'before' ? 0.1 : 0) : -1;
-      }
+      case 'slide': { const b = this.bestMove(s, p, 'slide'); return b ? b.gain - (late ? 0.15 : 0.6) : -1; }
       case 'shellhost': case 'choir': return 1;
-      case 'voice': return s.slot === 2 ? (this.bestMove(s, p, 'voice')?.gain ?? -1) : -1;
-      case 'lure': return Math.max(0, ...R.lureOptions(s, p).map(l => this.lureScore(s, p, l.unit, l.dests))) - (s.slot < 2 ? 0.6 : 0);
+      case 'voice': return late ? (this.bestMove(s, p, 'voice')?.gain ?? -1) : -1;
+      case 'lure': return Math.max(0, ...R.lureOptions(s, p).map(l => this.lureScore(s, p, l.unit, l.dests))) - (late ? 0 : 0.6);
       case 'vigil': {
-        const deep = s.units.some(u => u.def === 'acolyte' && u.owner === p && R.vigilGlow(s, u) >= 2);
-        const n = R.count(s, p, 'acolyte');
-        return deep ? 1 : s.slot === 2 && n > 3 ? 0.4 : -1;
+        const deep = s.units.some(u => u.def === 'acolyte' && u.owner === p && R.vigilGlow(s, u) >= 2), n = R.count(s, p, 'acolyte');
+        return late && deep ? 1 : late && n > 3 ? 0.4 : -1;
       }
-      case 'cuttle': return 0.06;
-      case 'relic:conch': return (this.bestMove(s, p, 'move')?.gain ?? 0) - 0.6;
-      case 'relic:drum': return Math.max(-1, ...R.battleOptions(s, p).map(b => this.battleValue(s, p, b))) - 0.7;
+      case 'relic:conch': return pl.commands ? -1 : (this.bestMove(s, p, 'move')?.gain ?? 0) - 0.3;
+      case 'relic:drum': {
+        if (!pl.commands) return -1;
+        return Math.max(-1, ...R.spacesOf(s, p).filter(sp => !R.fresh(s, sp, p) && R.unitsAt(s, sp, p).length > 1).map(sp => (R.enemiesAt(s, sp, p).length ? 0 : 0.2)));
+      }
       case 'relic:chariot': return R.placeSpots(s, p, starterOf(pl.faction).id).length * 0.4 - 0.5;
       case 'relic:chalice': return 2;
       case 'relic:claw': return 0.6;
-      case 'relic:statue': return s.slot < 2 && Math.max(0, ...R.battleOptions(s, p).map(b => this.battleValue(s, p, b))) > 0.2 ? 0.5 : -1;
-      case 'relic:bell': return -1;
+      case 'relic:statue': return R.spacesOf(s, p).some(sp => R.enemiesAt(s, sp, p).length && R.unitsAt(s, sp, p).length > 1) ? 0.5 : -1;
     }
     return -1;
   }
@@ -467,11 +593,6 @@ export class Bot implements Agent {
     };
     const unit = (id: number) => s.units.find(u => u.id === id)!;
     const crowd = (sp: Space) => R.unitsAt(s, sp, p).length;
-    if (req.tag.startsWith('when:')) {
-      const early = ['lunge', 'undertow', 'eggraft', 'spur', 'glimmer', 'midnight', 'dim', 'sleepers', 'bleach'];
-      return early.includes(req.tag.slice(5)) ? 0 : 1;
-    }
-    if (req.tag.startsWith('relic:')) return req.tag === 'relic:shield' || this.rnd() < 0.85 ? 0 : null;
     switch (req.tag) {
       case 'mark': return top(o => 1 + crowd({ hex: o.hex!, depth: o.depth! }), 0);
       case 'relic': case 'dropRelic': {
@@ -479,8 +600,26 @@ export class Bot implements Agent {
         return top(o => (req.tag === 'relic' ? 1 : -1) * (w[o.relic!] ?? 1));
       }
       case 'arrive': return top(o => (s.hexes[o.value]?.tier ?? 1) * 0.3 - crowd({ hex: o.hex!, depth: o.depth! }) * 0.4);
-      case 'ambush': { const b = this.ambushSpot(s, p).sp; const i = req.options.findIndex(o => b && R.sameSpace(o.value, b)); return i < 0 ? 0 : i; }
-      case 'damage': return top(o => { const u = unit(o.value); return u.hp === 1 ? 5 + this.unitValue(s, u) : this.unitValue(s, u) * 0.5; });
+      case 'flank': {
+        const b = s.battle!, foe = this.side(b, p) ? 0 : 1;
+        return top(o => { const f = B.fighter(s, b, foe, o.value)!, v = f.units.reduce((n, u) => n + this.unitValue(s, u), 0); return f.hp === 1 ? 5 + v : v / f.hp; });
+      }
+      case 'parting': return top(o => { const u = unit(o.value); return -(u.hp > 1 ? 0.3 : 1) * this.unitValue(s, u); });
+      case 'retreat': return top(o => { const sp = { hex: o.hex!, depth: o.depth! }, h = s.hexes[sp.hex]; return (sp.depth === h.tier && R.holder(s, h) === null ? 0.5 : 0) + this.think(s, p).pull[3][sp.hex] - Math.abs(h.tier - sp.depth) * 0.1; });
+      case 'withdraw': {
+        const at = s.standoff!, mine = R.unitsAt(s, at, p), foes = R.enemiesAt(s, at, p);
+        const worst = Math.max(...[...new Set(foes.map(u => u.owner))].map(o => this.duel(s, at, foes.filter(u => u.owner === o && !R.outOfDepth(s, u)), mine, [NONE, this.purse(s, p)])));
+        const stake = 0.35 + (s.hexes[at.hex].ruin ? 0.6 : 0) + (s.hexes[at.hex].building === p ? 0.6 : 0);
+        return worst + this.jitter() * 0.5 > stake ? top(o => this.think(s, p).pull[3][o.hex!] - o.depth! * 0.01) : null;
+      }
+      case 'falselight': {
+        const b = s.battle!, side = this.side(b, p), l = lanesOf(s, b, u => this.unitValue(s, u)), base = outlook(l, side), foe = 1 - side;
+        return top(o => { const [i, j] = o.value, q = [...l[foe]]; [q[i], q[j]] = [q[j], q[i]]; return outlook(side ? [q, l[1]] : [l[0], q], side) - base; }, 0.15);
+      }
+      case 'order': return top(o => { const mine = R.unitsAt(s, o.value, p), foes = R.enemiesAt(s, o.value, p); return mine.length && foes.length ? 1 : 0; });
+      case 'dim': return top(o => ({ rock: 3, coral: 2, gold: 1, seaweed: 0 } as Record<string, number>)[o.value]);
+      case 'cutrun': { const u = s.battle ? R.unitsAt(s, s.battle.at, p) : []; return u.length ? 0 : null; }
+      case 'drum': return top(o => crowd(o.value) - (R.enemiesAt(s, o.value, p).length ? 3 : 0));
       case 'steal': return top(o => need[o.value]);
       case 'discard': return top(o => pl.res[o.value as 'gold'] * 0.2 - need[o.value]);
       case 'claw': return top(o => s.players[o.value].authority);
@@ -490,13 +629,12 @@ export class Bot implements Agent {
       }, 0);
       case 'slip': {
         const base = this.evaluate(s, p);
-        return top(o => { const undo = this.place(s, [o.unit!], o.value); const v = this.evaluate(s, p) - base; undo(); return v + 0.3; }, 0);
+        return top(o => { const undo = this.place(s, [o.unit!], o.value); const v = this.evaluate(s, p) - base; undo(); return v + 0.1; }, 0);
       }
       case 'lure': return top(o => this.lureScore(s, p, o.value.unit, o.value.dests) + (o.value.reach === 'siren' ? 0.6 : 0));
       case 'sink': return top(o => (R.unitsAt(s, o.value, p).length ? 1 : 0) + (R.holder(s, s.hexes[o.hex!]) === p ? -0.5 : 0));
       case 'vigil': return top(o => R.vigilGlow(s, unit(o.value)));
       case 'freecard': return top(o => Bot.CARD_VALUE[o.card!] ?? 1, 0);
-      case 'baitball': return top(o => R.enemiesAt(s, o.value, p).length * 0.6 + crowd(o.value) * 0.2 + s.hexes[o.hex!].tier * 0.2, 0.7);
       case 'redtide': return top(o => R.enemiesAt(s, o.value, p).length, 0);
       case 'statue': return top(o => (R.enemiesAt(s, o.value, p).length ? 2 : 0) + crowd(o.value) * 0.2);
       case 'split': return top(o => crowd(o.value), 3);
@@ -511,8 +649,6 @@ export class Bot implements Agent {
       case 'glimmer': case 'midnight': case 'sleepers': return top(o => this.unitValue(s, unit(o.value)) + (R.holder(s, s.hexes[o.hex!]) === unit(o.value).owner ? 0.5 : 0), 0);
       case 'doom': return top(o => this.unitValue(s, unit(o.value)));
       case 'maelstrom': return top(o => (R.holder(s, s.hexes[o.hex!]) === o.value.owner ? 1 : 0), 0);
-      case 'swap': return null;
-      case 'seen': return null;
       case 'bring': return null;
     }
     return req.optional ? null : 0;

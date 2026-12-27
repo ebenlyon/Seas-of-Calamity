@@ -24,9 +24,17 @@ export function check(s: State): string | null {
   for (const p of s.players) {
     for (const [r, n] of Object.entries(p.res)) if (n < 0) return `${p.faction} has ${n} ${r}`;
     for (const u of new Set(s.units.filter(x => x.owner === p.i).map(x => x.def))) if (R.supply(s, p.i, u) < 0) return `too many ${u}`;
-    const cards = [...p.deck, ...p.shop, ...p.hand, ...p.upgrades, ...p.orders.flatMap(o => o?.tactics ?? [])];
+    const cards = [...p.deck, ...p.shop, ...p.hand, ...p.upgrades];
     if (new Set(cards).size !== cards.length) return `${p.faction} has a card twice: ${cards}`;
+    if (p.commands < 0) return `${p.faction} has ${p.commands} Commands`;
     if (p.relics.length > 12) return `${p.faction} hoards relics`;
+  }
+  const b = s.battle;
+  if (b) for (const side of b.sides) {
+    const ids = side.lanes.flatMap(l => l ?? []);
+    if (new Set(ids).size !== ids.length) return 'a unit stands in two lanes';
+    for (const id of ids) { const u = s.units.find(x => x.id === id); if (u && (u.owner !== side.p || u.hex !== b.at.hex || u.depth !== b.at.depth)) return `${u.def} fights from somewhere else`; }
+    if (Object.values(side.pledge).some(n => n < 0)) return 'a pledge was spent twice';
   }
   return null;
 }

@@ -1,6 +1,6 @@
 {
   "name": "seas-of-calamity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "An undersea, asymmetric 4X board game for up to four players, playable in the browser.",
   "type": "module",

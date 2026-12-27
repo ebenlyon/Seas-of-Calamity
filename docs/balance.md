@@ -2,26 +2,32 @@
 
 These come from computer players on the "Storm" level playing each other. They are a hint about the numbers, not proof: the computer plays some factions better than others, and people will find lines it doesn't see.
 
-## Four players, 20 games each
+## The round map and lane battles (version 0.2.0)
 
-| Faction | Wins with the first draft's numbers | Wins with the balanced numbers |
-| --- | --- | --- |
-| Swarming Tidepool | 0% (20 Authority on average) | 33% (25) |
-| Living Reef | 0% (24) | 20% (27) |
-| The Current | 0% (12) | 15% (24) |
-| Midnight Lantern | 100% (32) | 33% (28) |
+| Faction | 4 players, 30 games | 3 players, 16 games | 2 players, 24 games |
+| --- | --- | --- | --- |
+| Swarming Tidepool | 30% | 25% | 69% |
+| Living Reef | 23% | 38% | 41% |
+| The Current | 23% | 27% | 47% |
+| Midnight Lantern | 23% | 31% | 45% |
 
-Games last 11 to 16 rounds in both.
+An even game would give 25%, 33% and 50%. Not every faction plays in every game with 2 or 3 players.
 
-The balanced numbers are the default since December 27, 2026. They change two things:
+A four-player game takes a median of 18 to 19 rounds. In one there are about 49 shared spaces, 23 withdrawals and 22 battles. The attacker wins 78% of battles, mostly because the computer only attacks when it expects to win and weak defenders withdraw. Most battles last a single clash.
 
-- **Vigil** gives 2 Authority instead of 3. It is worth about 13 of the Lantern's 32 points, and rivals can do little to stop it.
-- **Hit and Run** gives 3 Authority instead of 1. The Current rarely wins more than one battle a round, so its engine is worth under 3 points a game as designed.
+### What changed to fit the bigger map
 
-You can still pick the first draft's numbers when starting a game. In two-player games with the balanced numbers, The Current still trails badly (8% of its games), so it may need more help there.
+- Moves cover 2 hexes, or 3 from the home depth.
+- You loot 4 tiles, up to 6 with more buildings.
+- Anyone can trade 3 for 1. Holding a reef tile makes that 2 for 1.
+- Many Waters needs 9 tiles for 1 Authority and 14 for 2, plus 2 for each power missing from the game.
+- Twilight tiles count double for Dominion, which needs at least 4 points. Every Twilight tile hides a cache.
+- Red Water gives 3 Authority.
+- You can have 4 of each Twilight unit on the board.
 
 ## Not yet looked at
 
-- Three-player games
+- Swarming Tidepool is still strong with 2 players
 - How strong single shop cards are
-- Whether people play the Current's hit-and-run better than the computer does
+- Whether kept Commands are worth it: the computer brings reinforcements only about twice a game
+- How people play any of this. No game between people has been measured.

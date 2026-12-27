@@ -1,2 +1,5 @@
+Version 0.2.0
+A new map and a new way to fight. The sea is now a big round bowl, every layer but the Abyss is at least two tiles thick, and tiles are 25% bigger. Secret orders are gone: everyone takes turns giving Commands in full view. When rivals meet you can withdraw, call for reinforcements and secretly pledge resources, then fight it out in lanes with unit roles, flanking and no dice to decide it. Games saved in 0.1.0 can't be continued on the new map.
+
 Version 0.1.0
 The first downloadable version. Two to four powers fight over five depths of ocean: the Swarming Tidepool, the Living Reef, The Current and the Midnight Lantern. Play against computer opponents at three levels, or share one screen with friends. F11 switches between fullscreen and a window, and your game saves itself after every choice.

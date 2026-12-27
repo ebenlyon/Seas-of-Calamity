@@ -8,15 +8,16 @@ const q = new URLSearchParams(location.search);
 const f = ['tidepool', 'reef', 'current', 'lantern'];
 let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const g = new Game(f.map(x => ({ faction: x, name: x })), f.map(() => new Bot('rough', rnd)), 11);
-g.onEvent = (e, s) => { if (e.t === 'phase' && e.phase === 'plan' && s.round >= +(q.get('round') || 7)) g.stopped = true; };
+g.onEvent = (e, s) => { if (e.t === 'phase' && e.phase === (q.get('phase') || 'maneuver') && s.round >= +(q.get('round') || 1)) g.stopped = true; };
 await g.run().catch(() => {});
 const v = new BoardView(b); v.running = false;
 v.sync(g.s, true);
 if (q.get('view')) v.view(q.get('view'), true);
+if (q.get('at')) v.focus(+q.get('at'), +(q.get('near') || 24), true);
 if (q.get('marks')) { const u = g.s.units.find(u => u.def === q.get('marks')); v.select([u.id]); v.mark(R.moveTargets(g.s, [u.id], 'move')); }
 if (q.get('layer')) v.showLayer(+q.get('layer'));
 for (let i = 0; i < 40; i++) v.step(0.05);
 v.renderer.render(v.scene, v.camera);
-console.log(JSON.stringify(v.renderer.info.render));
+console.log(JSON.stringify(v.renderer.info.render)); window.view = v;
 document.title = 'ready';
 </script>

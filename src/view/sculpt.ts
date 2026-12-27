@@ -200,6 +200,9 @@ export function figureMaterial(time: { value: number }, extra: THREE.MeshStandar
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vGlow = fx.x;
         float ph = modelMatrix[3].x * 2.7 + modelMatrix[3].z * 1.9;
+        #ifdef USE_INSTANCING
+        ph += instanceMatrix[3].x * 2.7 + instanceMatrix[3].z * 1.9;
+        #endif
         transformed.z += sin(uTime * 5.0 + ph + position.x * 5.0 + position.y * 2.0) * fx.y;
         transformed.x += cos(uTime * 2.1 + ph + position.y * 4.0) * fx.y * 0.35;`);
     sh.fragmentShader = sh.fragmentShader
