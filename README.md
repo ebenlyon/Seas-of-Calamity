@@ -4,9 +4,28 @@ An undersea, asymmetric 4X board game for two to four players, and an aquatic si
 
 ![The board in the middle of a game](docs/images/board.jpg)
 
-It runs in a web browser. You can play against computer opponents, or pass one screen between two to four people.
+You can play against computer opponents, or pass one screen between two to four people.
 
-## Play it
+## Play it on Windows
+
+Download **[SeasOfCalamityLauncher.exe](https://github.com/ebenlyon/Seas-of-Calamity/releases/latest/download/SeasOfCalamityLauncher.exe)** and open it. It installs the game, keeps it up to date and starts it. The game itself works without an internet connection.
+
+The first time, Windows may say "Windows protected your PC", because the launcher isn't signed. Choose **More info**, then **Run anyway**.
+
+## Publish a patch
+
+Every launcher looks for the newest [release](https://github.com/ebenlyon/Seas-of-Calamity/releases) when it opens. There are two ways to make one:
+
+- **On GitHub:** open **Actions > Release > Run workflow**, type what changed and press the button. This publishes whatever is on `main`.
+- **From the code:** run `npm run patch -- "What changed"`, commit, and push to `main`.
+
+Both add a version to the top of [`patchnotes.txt`](patchnotes.txt), which is also what the launcher's Patch Notes button shows. GitHub then builds the game, tries installing, playing and updating it on a Windows computer, and publishes it. That takes several minutes. If a step fails, nothing is published and players keep the version they have.
+
+Games in progress are kept through a patch. A saved game is replayed from its choices, so one from before a change in `src/engine` may not continue the same way. The title screen says so.
+
+If you change the launcher itself, raise `<Version>` in [`desktop/launcher/Launcher.csproj`](desktop/launcher/Launcher.csproj) too. Players' launchers then replace themselves.
+
+## Run it in a browser
 
 You need [Node.js](https://nodejs.org) 22 or newer.
 
@@ -58,6 +77,7 @@ Both are made from the code. Rebuild them with `npm run dev` running and `CHROME
 | `src/ai` | The computer players |
 | `src/view` | The 3D board and models |
 | `src/ui` | Menus, panels, cards and sound |
+| `desktop` | The Windows launcher, the game's window, and the scripts that build and try them |
 | `tests` | Rule checks, and whole games checked for broken rules after every event |
 
 `npm test` runs the checks.

@@ -2,3 +2,8 @@ node_modules
 dist
 *.log
 .DS_Store
+desktop/out
+desktop/*/bin
+desktop/*/obj
+desktop/shots
+desktop/run

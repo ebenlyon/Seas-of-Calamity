@@ -1,0 +1,2 @@
+Version 0.1.0
+The first downloadable version. Two to four powers fight over five depths of ocean: the Swarming Tidepool, the Living Reef, The Current and the Midnight Lantern. Play against computer opponents at three levels, or share one screen with friends. F11 switches between fullscreen and a window, and your game saves itself after every choice.

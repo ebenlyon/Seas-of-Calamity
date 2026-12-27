@@ -6,6 +6,7 @@ import { BoardView } from '../view/board';
 import { art } from './art';
 import { cardView, relicView, tint, unitView } from './cards';
 import { openCodex, openPlayer } from './codex';
+import { desktop } from './desktop';
 import { fill, h, store } from './dom';
 import { openHelp } from './help';
 import { Hud, PACE, type Pace } from './hud';
@@ -16,7 +17,7 @@ import * as sound from './sound';
 
 type Sitter = 'person' | 'computer' | 'out';
 interface Setup { seats: Record<FactionId, Sitter>; names: Partial<Record<FactionId, string>>; level: Level; clock: boolean; rules: RuleSet; ownRules?: boolean }
-interface Save extends Omit<Setup, 'seats' | 'names' | 'ownRules'> { v: 1; seats: (Seat & { person: boolean })[]; seed: number; answers: any[]; breath: number[]; round: number }
+interface Save extends Omit<Setup, 'seats' | 'names' | 'ownRules'> { v: 1; seats: (Seat & { person: boolean })[]; seed: number; answers: any[]; breath: number[]; round: number; engine?: string }
 
 const LEVELS: [Level, string, string][] = [['calm', 'Calm', 'Makes mistakes'], ['rough', 'Rough', 'A fair rival'], ['storm', 'Storm', 'Plays to win']];
 
@@ -87,7 +88,10 @@ export class App {
         saved?.v === 1 ? h('button.big', { onclick: () => this.play(saved) }, h('span', null, 'Continue'), h('small', null, `${saved.seats.map(x => FACTIONS[x.faction].name).length} players, round ${saved.round}`)) : null,
         h('button', { class: saved?.v === 1 ? '' : 'big', onclick: () => { sound.play.tap(); this.newGame(); } }, 'New game'),
         h('button', { onclick: () => { sound.play.tap(); openHelp(); } }, 'How to play'),
-        h('button', { onclick: () => { sound.play.tap(); openCodex(); } }, 'Creatures and cards'))));
+        h('button', { onclick: () => { sound.play.tap(); openCodex(); } }, 'Creatures and cards'),
+        desktop && h('button', { onclick: desktop.quit }, 'Quit')),
+      saved?.v === 1 && saved.engine !== __ENGINE__ ? h('p.dim', null, 'Your saved game is from before a rules update, so it may not continue the way you left it.') : null,
+      h('p.dim.version', null, `Version ${__VERSION__}`)));
     document.title = 'The Seas of Calamity';
   }
 
@@ -155,7 +159,7 @@ export class App {
     const open = () => { shown = true; this.board.sync(g.s, !quick || !this.board); this.hud.start(g.s); };
     g.onAnswer = () => {
       if (this.game !== g) return;
-      save.answers = g.answers; save.breath = [...this.table.breath]; save.round = g.s.round;
+      save.answers = g.answers; save.breath = [...this.table.breath]; save.round = g.s.round; save.engine = __ENGINE__;
       store.set('game', save);
       this.undoState();
     };
@@ -285,6 +289,6 @@ export class App {
     const draw = () => fill(speeds, (Object.keys(PACE) as Pace[]).map(k => h('button', { class: this.hud.pace === k ? 'on' : '', onclick: () => { this.hud.pace = k; store.set('pace', k); draw(); } }, h('b', null, k[0].toUpperCase() + k.slice(1)))));
     draw();
     const m = modal('Menu', [h('fieldset', null, h('legend', null, 'Speed of play'), speeds), h('p.dim', null, 'Your game saves itself after every choice on this device.')],
-      { foot: [h('button', { onclick: () => { m.close(); this.title(); } }, 'Leave to title'), h('button.big', { onclick: () => m.close() }, 'Keep playing')] });
+      { foot: [desktop && h('button', { onclick: desktop.quit }, 'Quit game'), desktop && h('button', { onclick: desktop.fullscreen }, 'Fullscreen or window'), h('button', { onclick: () => { m.close(); this.title(); } }, 'Leave to title'), h('button.big', { onclick: () => m.close() }, 'Keep playing')] });
   }
 }

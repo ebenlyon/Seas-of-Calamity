@@ -1,0 +1,86 @@
+# Publishes a patch to everyone's launcher.
+#
+# It runs when the version at the top of patchnotes.txt on main hasn't been released yet, or from
+# Actions > Release > Run workflow, where you type what changed and it adds the version for you.
+# Each release is tried out on a real Windows computer first. If that fails, nothing is published.
+name: Release
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      notes: { description: 'What changed in this patch', required: true }
+      version: { description: 'Version number (leave empty for the next one)', required: false }
+permissions: { contents: read }
+concurrency: { group: 'release-${{ github.ref }}' }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: Add the new version
+        if: github.event_name == 'workflow_dispatch'
+        env: { NOTES: '${{ inputs.notes }}', VERSION: '${{ inputs.version }}' }
+        run: |
+          version=$(node scripts/patch.mjs ${VERSION:+"$VERSION"} "$NOTES")
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "Release $version"
+          git push
+      - name: Is this version out already?
+        id: version
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          version=$(node scripts/patch.mjs --current)
+          if gh release view "v$version" > /dev/null 2>&1; then publish=no; else publish=yes; fi
+          echo "Version $version, new: $publish"
+          { echo "version=$version"; echo "publish=$publish"; echo "commit=$(git rev-parse HEAD)"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: npm ci
+      - run: npm test
+      - run: desktop/build.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: release, path: desktop/out }
+
+  windows:
+    name: Try it on Windows
+    needs: build
+    if: github.event_name == 'pull_request' || needs.build.outputs.publish == 'yes'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.event_name == ''pull_request'' && github.sha || needs.build.outputs.commit }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: desktop/out }
+      - run: desktop/test-windows.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: desktop/shots }
+
+  publish:
+    needs: [build, windows]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.publish == 'yes'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: out }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          cd "out/download/v$VERSION"
+          { jq -r .notes latest.json; echo; echo "**To play:** download [SeasOfCalamityLauncher.exe](https://github.com/$GH_REPO/releases/latest/download/SeasOfCalamityLauncher.exe) and open it. If you already have the launcher, it finds this version by itself."; } > ../notes.md
+          gh release create "v$VERSION" --target "$COMMIT" --title "Version $VERSION" --notes-file ../notes.md --latest *

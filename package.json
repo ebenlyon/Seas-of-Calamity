@@ -9,7 +9,8 @@
     "build": "tsc -p . && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "simulate": "tsx scripts/simulate.ts"
+    "simulate": "tsx scripts/simulate.ts",
+    "patch": "node scripts/patch.mjs"
   },
   "dependencies": {
     "@fontsource/alegreya-sans": "^6.0.1",
