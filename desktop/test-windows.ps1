@@ -4,6 +4,14 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Mouse {
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
+  public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(100); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+}
+'@
 $A = [System.Windows.Automation.AutomationElement]
 $root = "$env:LOCALAPPDATA\SeasOfCalamity"
 $feed = 'http://localhost:8000/'
@@ -36,14 +44,18 @@ function Find($process, $text, [switch]$button) {
     $mine = New-Object System.Windows.Automation.PropertyCondition $A::ProcessIdProperty, $p.Id
     foreach ($w in $A::RootElement.FindAll('Children', $mine)) {
       foreach ($e in $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) {
-        if ($e.Current.Name -like "$text*" -and (-not $button -or $e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button)) { return $e }
+        if ($e.Current.Name -like "$text*" -and (-not $button -or $e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -or $e.Current.ClassName -like '*.BUTTON.*')) { return $e }
       }
     }
   }
 }
 function Press($process, $text, $seconds = 60) {
   $e = Until "$text can be pressed" { $x = Find $process $text -button; if ($x -and $x.Current.IsEnabled) { $x } } $seconds
-  $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $how = $null
+  if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$how)) { $how.Invoke(); return }
+  # The launcher's buttons can only be pressed with the mouse.
+  $r = $e.Current.BoundingRectangle
+  [Mouse]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
 }
 $launcher = 'SeasOfCalamityLauncher'; $game = 'The Seas of Calamity'
 function OpenLauncher { Start-Process "$PSScriptRoot\run\$launcher.exe" -ArgumentList '--feed', $feed }

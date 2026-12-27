@@ -63,6 +63,18 @@ jobs:
         with: { name: release, path: desktop/out }
       - run: desktop/test-windows.ps1
         shell: pwsh
+      - name: TEMPORARY pictures in the log
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem desktop/shots/*.png | ForEach-Object {
+            $i = [System.Drawing.Image]::FromFile($_.FullName); $m = New-Object IO.MemoryStream
+            $i.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            "PIC $($_.BaseName)"
+            $s = [Convert]::ToBase64String($m.ToArray())
+            for ($k = 0; $k -lt $s.Length; $k += 4000) { "B64 " + $s.Substring($k, [Math]::Min(4000, $s.Length - $k)) }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: desktop/shots }
