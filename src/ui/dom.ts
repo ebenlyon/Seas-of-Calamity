@@ -30,8 +30,14 @@ function add(el: Node, kids: Child[]) {
 }
 export const fill = (el: Element, ...kids: Child[]) => { el.replaceChildren(); add(el, kids); return el; };
 export const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+/** Kept in the browser where that is allowed, and in memory for this visit either way. */
+const memory = new Map<string, string>();
 export const store = {
-  get<T>(k: string, or: T): T { try { const v = localStorage.getItem(`soc.${k}`); return v === null ? or : JSON.parse(v); } catch { return or; } },
-  set(k: string, v: unknown) { try { localStorage.setItem(`soc.${k}`, JSON.stringify(v)); } catch { /* private mode: play on without saving */ } },
-  drop(k: string) { try { localStorage.removeItem(`soc.${k}`); } catch { /* same */ } },
+  get<T>(k: string, or: T): T {
+    let v = memory.get(k) ?? null;
+    try { v ??= localStorage.getItem(`soc.${k}`); } catch { /* storage is blocked here */ }
+    try { return v === null ? or : JSON.parse(v); } catch { return or; }
+  },
+  set(k: string, v: unknown) { const t = JSON.stringify(v); memory.set(k, t); try { localStorage.setItem(`soc.${k}`, t); } catch { /* same */ } },
+  drop(k: string) { memory.delete(k); try { localStorage.removeItem(`soc.${k}`); } catch { /* same */ } },
 };
