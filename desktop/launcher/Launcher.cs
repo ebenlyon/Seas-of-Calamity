@@ -128,7 +128,7 @@ namespace SeasOfCalamity.Launcher
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Deep;
             ForeColor = Theme.Text;
-            Font = Theme.Body(15);
+            Font = Theme.Body(14);
             Icon = Ui.AppIcon();
             // A brass rule under the picture, like the trim on the game's panels
             Paint += (s, e) => { using (var b = new SolidBrush(Theme.Brass)) e.Graphics.FillRectangle(b, Ui.S(new Rectangle(0, BannerH, W, 3))); };
@@ -360,16 +360,18 @@ namespace SeasOfCalamity.Launcher
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Panel;
             Padding = new Padding(Ui.S(18), Ui.S(14), 0, Ui.S(14));
+            KeyPreview = true;
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
             Icon = Ui.AppIcon();
-            // A RichTextBox can't use the fonts inside this program, so the reader uses ones that come with Windows.
-            var body = new Font("Segoe UI", Ui.S(15), GraphicsUnit.Pixel);
-            var heading = new Font("Georgia", Ui.S(22), FontStyle.Bold, GraphicsUnit.Pixel);
-            var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, DetectUrls = false, BackColor = Theme.Panel, ForeColor = Theme.Text, Font = body };
+            var body = Theme.Body(15);
+            var heading = new Font("Segoe UI", Ui.S(21), FontStyle.Bold, GraphicsUnit.Pixel);
+            var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, DetectUrls = false, TabStop = false, BackColor = Theme.Panel, ForeColor = Theme.Text, Font = body };
             Controls.Add(box);
             foreach (var line in text.Replace("\r\n", "\n").Trim().Split('\n'))
             {
                 bool title = line.StartsWith("Version ");
                 box.SelectionStart = box.TextLength;
+                box.SelectionRightIndent = Ui.S(18);
                 box.SelectionFont = title ? heading : body;
                 box.SelectionColor = title ? Theme.Brass : Theme.Text;
                 box.AppendText(line + "\n");
@@ -404,7 +406,7 @@ namespace SeasOfCalamity.Launcher
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Deep;
             ForeColor = Theme.Text;
-            Font = Theme.Body(15);
+            Font = Theme.Body(14);
 
             var saved = Read();
             var title = new Label { Text = "Screen settings", ForeColor = Theme.Brass, Font = Theme.Title(22), Bounds = Ui.S(new Rectangle(18, 12, 384, 34)) };
@@ -528,7 +530,8 @@ namespace SeasOfCalamity.Launcher
             return new Font(f, px * Ui.Scale, style, GraphicsUnit.Pixel);
         }
         public static Font Title(float px) => Make("Cinzel", "Georgia", px, FontStyle.Bold);
-        public static Font Body(float px) => Make("Alegreya Sans Medium", "Segoe UI", px, FontStyle.Regular);
+        /// <summary>Version numbers read better in Windows' own font: Alegreya's zeros look like the letter o.</summary>
+        public static Font Body(float px) => new Font("Segoe UI", px * Ui.Scale, GraphicsUnit.Pixel);
         public static Font Bold(float px) => Make("Alegreya Sans", "Segoe UI", px, FontStyle.Bold);
     }
 

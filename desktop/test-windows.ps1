@@ -75,6 +75,7 @@ try {
   Press $launcher 'Patch Notes'
   Start-Sleep 3
   Shot '2-patch-notes'
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
   Press $launcher 'Install'
   Until 'the title screen shows' { Find $game "Version $($latest.version)" } 120 | Out-Null
   Until 'the launcher closes' { -not (Get-Process $launcher -ErrorAction SilentlyContinue) } | Out-Null
