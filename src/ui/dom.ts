@@ -1,8 +1,11 @@
 type Child = Node | string | number | null | undefined | false | Child[];
 type Props = Record<string, any>;
 
+type Name<T extends string> = T extends `${infer K}.${string}` ? K : T;
+type El<T extends string> = Name<T> extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Name<T>] : HTMLElement;
+
 /** Tiny element builder: h('button.big', { onclick }, 'Go') */
-export function h<K extends keyof HTMLElementTagNameMap = 'div'>(tag: string, props?: Props | null, ...kids: Child[]): HTMLElementTagNameMap[K] {
+export function h<T extends string>(tag: T, props?: Props | null, ...kids: Child[]): El<T> {
   const [name, ...cls] = tag.split('.');
   const el = document.createElement(name || 'div') as any;
   if (cls.length) el.className = cls.join(' ');

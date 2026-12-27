@@ -28,8 +28,13 @@ function plan(kind: ArtKind, id: string): { make: () => Sculpt; bg: [string, str
   }
 }
 
+/** Sharper pictures for printing; 1 is right for the screen. */
+let sharp = 1;
+export const setSharpness = (n: number) => { sharp = n; };
+
 /** A canvas that fills itself in as soon as the picture is ready. */
 export function art(kind: ArtKind, id: string, w = 240, h = 176, clear = false): HTMLCanvasElement {
+  w *= sharp; h *= sharp;
   const key = `${kind}:${id}:${w}x${h}${clear ? ':clear' : ''}`, c = document.createElement('canvas');
   c.width = w; c.height = h;
   c.className = 'art';

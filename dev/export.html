@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Export</title>
+<style>
+  html, body { overflow: auto !important; height: auto !important; }
+  #cards { display: flex; flex-wrap: wrap; gap: 20px; padding: 20px; }
+  #cards .card { --w: 248px; height: 346.5px; min-height: 0; font-size: 17px; border-width: 7px; }
+  #cards .card-name { font-size: 19px; }
+  #cards .card-type { font-size: 15px; }
+  #cards .card-foot { font-size: 14px; flex-wrap: nowrap; gap: 5px; white-space: nowrap; }
+  #cards .card-foot .stats { gap: 5px; font-size: 15px; }
+  #cards .card-art { flex: none; height: 156px; overflow: hidden; }
+  #cards .card-art canvas { margin-top: -8px; }
+  #cards .big { display: grid; place-items: center; align-content: center; gap: 22px; background: #0a2132; color: #eef4ee; text-align: center; border-color: #d9b066; }
+  #cards .big .ico { font-size: 96px; }
+  #cards .big h2 { font-size: 30px; }
+  #cards .big p { padding: 0 24px; }
+</style>
+<div id="cards"></div>
+<script type="module" src="./export.ts"></script>

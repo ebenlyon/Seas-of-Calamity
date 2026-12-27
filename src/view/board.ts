@@ -23,7 +23,7 @@ interface Figure {
 export class BoardView {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(38, 1, 0.1, 160);
+  camera = new THREE.PerspectiveCamera(38, 1, 0.1, 320);
   controls: OrbitControls;
   onPick: (sp: Space | null, unit: number | null) => void = () => {};
   onHover: (sp: Space | null, unit: number | null, x: number, y: number) => void = () => {};
@@ -90,17 +90,51 @@ export class BoardView {
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
     this.view('home', true);
-    const loop = () => { requestAnimationFrame(loop); if (this.running) this.draw(); };
+    let before = performance.now();
+    const loop = () => {
+      requestAnimationFrame(loop);
+      const now = performance.now();
+      if (this.running) { this.tune(now - before); this.draw(); }
+      before = now;
+    };
     loop();
   }
 
+  private slow = 0;
+  private quality = 2;
+  /** On slow machines, first draw fewer pixels, then drop the shadows. */
+  private tune(ms: number) {
+    if (!this.quality || document.hidden || ms > 400) return;
+    this.slow = Math.max(0, this.slow + (ms > 30 ? 1 : -1));
+    if (this.slow < 70) return;
+    this.slow = 0;
+    this.quality--;
+    if (this.quality === 1) this.renderer.setPixelRatio(1);
+    else {
+      this.renderer.shadowMap.enabled = false;
+      this.scene.traverse(o => { if (o instanceof THREE.DirectionalLight) o.castShadow = false; });
+    }
+  }
+
+  private inset = { left: 0, right: 0, top: 0, bottom: 0 };
+  /** How much further back the camera stands so the board fits the free part of the screen. */
+  private fit = 1;
+  /** Tell the board which edges are covered by panels, in pixels. */
+  setInsets(i: { left: number; right: number; top: number; bottom: number }) { this.inset = i; this.resize(); }
+
   private resize() {
-    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), i = this.inset;
+    const fw = Math.max(80, w - i.left - i.right), fh = Math.max(80, h - i.top - i.bottom), was = this.fit;
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
-    // Keep the whole board in view on tall, narrow screens.
-    this.camera.fov = w / h < 1 ? 55 : 38;
+    this.camera.setViewOffset(w, h, (i.right - i.left) / 2, (i.bottom - i.top) / 2, w, h);
     this.camera.updateProjectionMatrix();
+    this.fit = (h / fh) * Math.max(1, 1.2 / (fw / fh));
+    this.controls.maxDistance = 34 * this.fit;
+    (this.scene.fog as THREE.FogExp2).density = 0.0125 / this.fit;
+    const off = this.camera.position.clone().sub(this.controls.target).multiplyScalar(this.fit / was);
+    this.camera.position.copy(this.controls.target).add(off);
+    if (this.goal) this.goal.pos.sub(this.goal.look).multiplyScalar(this.fit / was).add(this.goal.look);
   }
 
   // ------------------------------------------------------------- scenery
@@ -108,7 +142,7 @@ export class BoardView {
   private ocean() {
     const sc = this.scene;
     sc.fog = new THREE.FogExp2('#0a3a58', 0.0125);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(80, 24, 16), new THREE.ShaderMaterial({
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(150, 24, 16), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       vertexShader: 'varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `varying vec3 p; void main(){ float t = clamp(p.y*0.5+0.5,0.0,1.0);
@@ -156,12 +190,6 @@ export class BoardView {
     bed.position.y = -6.4;
     bed.receiveShadow = true;
     sc.add(bed);
-    const far = new Sculpt();
-    for (let i = 0; i < 40; i++) {
-      const a = i * 2.39996, r = 16 + (i % 9) * 2.6, k = 0.35 + ((i * 7) % 5) * 0.22;
-      far.rock(k, '#0c2a3e', { at: [Math.cos(a) * r, -6.35 + k * 0.15, Math.sin(a) * r], scale: [1.3, 0.6 + (i % 4) * 0.25, 1.3] }, i);
-    }
-    sc.add(new THREE.Mesh(far.build(), this.mat));
   }
 
   /** Build the stepped seafloor once the map is known. */
@@ -244,7 +272,7 @@ export class BoardView {
         f.base.visible = !hover;
         f.stem.visible = hover;
         const max = UNITS[u.def].hp, text = u.hp < max ? `${u.hp}/${max}` : u.depth > UNITS[u.def].range && u.stuck < s.round ? '' : '';
-        if (text !== f.tagText) { if (f.tag) { this.scene.remove(f.tag); f.tag = null; } f.tagText = text; if (text) { f.tag = label(text, '#ff6f7d'); this.scene.add(f.tag); } }
+        if (text !== f.tagText) { if (f.tag) { this.scene.remove(f.tag); f.tag = null; } f.tagText = text; if (text) { f.tag = label(`♥ ${text}`, '#ff6f7d'); this.scene.add(f.tag); } }
         if (snap) { f.mesh.position.copy(p).add(new THREE.Vector3(0, f.lift, 0)); f.mesh.scale.setScalar(f.scale); }
       });
     }
@@ -302,6 +330,11 @@ export class BoardView {
   // ----------------------------------------------------------- highlights
 
   mark(list: Marker[]) {
+    for (const g of this.markers.children) for (const o of g.children) {
+      const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial;
+      m.map?.dispose();
+      m.dispose();
+    }
     this.markers.clear();
     if (!this.s) return;
     for (const m of list) {
@@ -315,6 +348,11 @@ export class BoardView {
       disc.userData.space = { hex: m.hex, depth: m.depth };
       disc.userData.base = m.strong ? 0.42 : 0.2;
       g.add(ring, disc);
+      if (m.label) {
+        const tag = badge(m.label, color);
+        tag.position.set(0, 0.95, 0.1);
+        g.add(tag);
+      }
       g.userData.row = h.r + 5;
       this.markers.add(g);
     }
@@ -347,9 +385,9 @@ export class BoardView {
 
   view(kind: 'home' | 'top' | 'side', now = false) {
     this.slice = kind === 'side';
-    const narrow = this.camera.aspect < 1;
-    const v = kind === 'top' ? [[0, narrow ? 27 : 22, 0.4], [0, -1.6, 0]] : kind === 'side' ? [[0, 0.6, narrow ? 26 : 17.5], [0, -1.7, 0]] : [[0, 15.6, narrow ? 20 : 13.6], [0, -1.9, narrow ? 0.4 : 0.6]];
-    this.goal = { pos: new THREE.Vector3(...(v[0] as [number, number, number])), look: new THREE.Vector3(...(v[1] as [number, number, number])) };
+    const v = kind === 'top' ? [[0, 23.5, 0.4], [0, -1.6, 0]] : kind === 'side' ? [[0, 0.6, 18.5], [0, -1.7, 0]] : [[0, 15.6, 13.6], [0, -1.9, 0.6]];
+    const look = new THREE.Vector3(...(v[1] as [number, number, number]));
+    this.goal = { look, pos: new THREE.Vector3(...(v[0] as [number, number, number])).sub(look).multiplyScalar(this.fit).add(look) };
     if (now) { this.camera.position.copy(this.goal.pos); this.controls.target.copy(this.goal.look); this.goal = null; this.controls.update(); }
     this.applySlice();
   }
@@ -358,7 +396,7 @@ export class BoardView {
     if (!this.s || this.slice) return;
     const p = hexPos(this.s.hexes[hex]), off = this.camera.position.clone().sub(this.controls.target);
     const look = p.clone().lerp(new THREE.Vector3(0, -1.9, 1), 0.45);
-    if (off.length() > 15) off.setLength(15);
+    if (off.length() > 15 * this.fit) off.setLength(15 * this.fit);
     this.goal = { look, pos: look.clone().add(off) };
   }
   /** Side view hides the front half, so the steps of the seafloor show in profile. */
@@ -528,10 +566,21 @@ function label(text: string, color: string) {
   c.width = 128; c.height = 64;
   const x = c.getContext('2d')!;
   x.fillStyle = 'rgba(8,20,34,.88)'; x.beginPath(); x.roundRect(8, 8, 112, 48, 24); x.fill();
-  x.fillStyle = color; x.font = 'bold 34px "Alegreya Sans", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(`♥ ${text}`, 64, 34);
+  x.fillStyle = color; x.font = 'bold 34px "Alegreya Sans", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 64, 34);
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
   s.scale.set(0.56, 0.28, 1);
   s.renderOrder = 5;
+  return s;
+}
+function badge(text: string, color: string) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d')!;
+  x.fillStyle = color; x.beginPath(); x.arc(32, 32, 28, 0, 7); x.fill();
+  x.fillStyle = '#071826'; x.font = 'bold 36px "Alegreya Sans", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 32, 34);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true, fog: false }));
+  s.scale.set(0.42, 0.42, 1);
+  s.renderOrder = 6;
   return s;
 }
 function marker(color: string): Sculpt {
